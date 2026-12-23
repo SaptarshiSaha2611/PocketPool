@@ -1,0 +1,6 @@
+{
+  "name": "Tallybook",
+  "description": "Unified personal expense manager and shared IOU ledger combining budgets, cash flow tracking, group splits, and simplified settlements.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

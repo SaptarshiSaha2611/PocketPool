@@ -1,0 +1,920 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile isolated per authenticated owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 160
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "email", "photoURL", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "Per-user workspace preferences such as currency and monthly income target.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "EUR", "GBP", "INR", "CAD", "AUD", "JPY"]
+        },
+        "monthlyIncomeGoal": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "currency", "monthlyIncomeGoal", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "Unified personal income, personal expense, shared split expense, or settlement record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["expense", "income", "settlement"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "personalShare": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "isShared": {
+          "type": "boolean"
+        },
+        "groupId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "groupName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "paidByMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paidByMemberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "splitMethod": {
+          "type": "string",
+          "enum": ["none", "equal", "exact", "percentage"]
+        },
+        "splits": {
+          "type": "array",
+          "description": "Bounded list (max 12) of split shares containing memberId, memberName, amount, and isSelf."
+        },
+        "settlementCounterpartyId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "settlementCounterpartyName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "settlementDirection": {
+          "type": "string",
+          "enum": ["none", "paid_to_them", "received_from_them"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "title",
+        "amount",
+        "personalShare",
+        "category",
+        "date",
+        "notes",
+        "isShared",
+        "groupId",
+        "groupName",
+        "paidByMemberId",
+        "paidByMemberName",
+        "splitMethod",
+        "splits",
+        "settlementCounterpartyId",
+        "settlementCounterpartyName",
+        "settlementDirection",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Budget": {
+      "title": "Budget",
+      "description": "Monthly spending cap per expense category measured against true personal share.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "monthlyLimit": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "category", "monthlyLimit", "createdAt", "updatedAt"]
+    },
+    "Group": {
+      "title": "Group",
+      "description": "Shared expense group for tracking multi-person IOUs and simplified settlements.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Trip", "Home", "Couple", "Dining", "Event", "Other"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "defaultSplit": {
+          "type": "string",
+          "enum": ["equal", "exact", "percentage"]
+        },
+        "simplifyDebts": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "category",
+        "description",
+        "defaultSplit",
+        "simplifyDebts",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "GroupMember": {
+      "title": "GroupMember",
+      "description": "Member belonging to a specific shared expense group subcollection.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "isSelf": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "groupId", "name", "email", "isSelf", "createdAt", "updatedAt"]
+    },
+    "Friend": {
+      "title": "Friend",
+      "description": "Friend contact for tracking cross-group and one-on-one IOU balances.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "email", "createdAt", "updatedAt"]
+    },
+    "SharedGroup": {
+      "title": "SharedGroup",
+      "description": "Collaborative group accessible to every verified user whose email is in memberEmails.",
+      "type": "object",
+      "properties": {
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Trip", "Home", "Couple", "Dining", "Event", "Other"]
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "defaultSplit": {
+          "type": "string",
+          "enum": ["equal", "exact", "percentage"]
+        },
+        "simplifyDebts": {
+          "type": "boolean"
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded list (max 12) of lowercase verified email addresses authorized to access this group."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "createdByUid",
+        "name",
+        "category",
+        "description",
+        "defaultSplit",
+        "simplifyDebts",
+        "memberEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SharedGroupMember": {
+      "title": "SharedGroupMember",
+      "description": "Member entry inside a collaborative shared group subcollection.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["groupId", "name", "email", "uid", "createdAt", "updatedAt"]
+    },
+    "SharedExpense": {
+      "title": "SharedExpense",
+      "description": "Collaborative expense or settlement inside a shared group, projected to each member's personal perspective.",
+      "type": "object",
+      "properties": {
+        "groupId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "enum": ["expense", "settlement"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "paidByMemberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "paidByMemberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "paidByMemberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "splitMethod": {
+          "type": "string",
+          "enum": ["none", "equal", "exact", "percentage"]
+        },
+        "splits": {
+          "type": "array",
+          "description": "Bounded list (max 12) of split entries with memberId, memberName, memberEmail, amount."
+        },
+        "settlementToMemberId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "settlementToMemberName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "settlementToMemberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "groupId",
+        "groupName",
+        "createdByUid",
+        "createdByEmail",
+        "type",
+        "title",
+        "amount",
+        "category",
+        "date",
+        "notes",
+        "paidByMemberId",
+        "paidByMemberName",
+        "paidByMemberEmail",
+        "splitMethod",
+        "splits",
+        "settlementToMemberId",
+        "settlementToMemberName",
+        "settlementToMemberEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JointAccount": {
+      "title": "JointAccount",
+      "description": "Collaborative pooled bank/household account shared by verified emails in memberEmails.",
+      "type": "object",
+      "properties": {
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "institution": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "openingBalance": {
+          "type": "number"
+        },
+        "memberEmails": {
+          "type": "array",
+          "description": "Bounded list (max 12) of lowercase verified email addresses authorized to access this joint account."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "createdByUid",
+        "name",
+        "institution",
+        "description",
+        "openingBalance",
+        "memberEmails",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JointAccountMember": {
+      "title": "JointAccountMember",
+      "description": "Authorized member belonging to a shared joint account.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["accountId", "name", "email", "uid", "createdAt", "updatedAt"]
+    },
+    "JointAccountEntry": {
+      "title": "JointAccountEntry",
+      "description": "Deposit (salary/transfer in), spending (expense paid from pool), or withdrawal inside a shared joint account.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "type": {
+          "type": "string",
+          "enum": ["deposit", "expense", "withdrawal"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "date": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "memberId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "memberName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "memberEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "accountId",
+        "accountName",
+        "createdByUid",
+        "createdByEmail",
+        "type",
+        "title",
+        "amount",
+        "category",
+        "date",
+        "notes",
+        "memberId",
+        "memberName",
+        "memberEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RecurringRule": {
+      "title": "RecurringRule",
+      "description": "Automatic recurring expense or income schedule supporting monthly, quarterly, half-yearly, and yearly posting.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "type": {
+          "type": "string",
+          "enum": ["expense", "income"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "frequency": {
+          "type": "string",
+          "enum": ["monthly", "quarterly", "half_yearly", "yearly"]
+        },
+        "billingDay": {
+          "type": "number"
+        },
+        "startDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "nextDueDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "lastPostedDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["personal", "joint"]
+        },
+        "targetAccountId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "targetAccountName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "type",
+        "title",
+        "amount",
+        "category",
+        "frequency",
+        "billingDay",
+        "startDate",
+        "nextDueDate",
+        "lastPostedDate",
+        "enabled",
+        "targetType",
+        "targetAccountId",
+        "targetAccountName",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomCategory": {
+      "title": "CustomCategory",
+      "description": "User-defined custom expense or income category shown in category dropdowns.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["expense", "income"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "name", "kind", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private owner profile document (contains PII email; owner-only read/write)."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "User workspace preferences (currency and monthly income goal)."
+    },
+    "/users/{userId}/transactions/{transactionId}": {
+      "schema": { "$ref": "#/entities/Transaction" },
+      "description": "Unified personal expenses, income, shared split expenses, and settlements."
+    },
+    "/users/{userId}/budgets/{budgetId}": {
+      "schema": { "$ref": "#/entities/Budget" },
+      "description": "Monthly category budget caps evaluated against true personal shares."
+    },
+    "/users/{userId}/groups/{groupId}": {
+      "schema": { "$ref": "#/entities/Group" },
+      "description": "Legacy single-owner shared expense groups."
+    },
+    "/users/{userId}/groups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/GroupMember" },
+      "description": "Group member subcollection bound to parent group via Master Gate."
+    },
+    "/users/{userId}/friends/{friendId}": {
+      "schema": { "$ref": "#/entities/Friend" },
+      "description": "Private friend directory for cross-group and direct IOUs."
+    },
+    "/sharedGroups/{groupId}": {
+      "schema": { "$ref": "#/entities/SharedGroup" },
+      "description": "Multi-user email-shared groups accessible to verified memberEmails."
+    },
+    "/sharedGroups/{groupId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/SharedGroupMember" },
+      "description": "Member directory inside a multi-user shared group."
+    },
+    "/sharedGroups/{groupId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SharedExpense" },
+      "description": "Collaborative expenses and settlements inside a multi-user shared group."
+    },
+    "/jointAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/JointAccount" },
+      "description": "Shared pooled joint accounts accessible to verified memberEmails."
+    },
+    "/jointAccounts/{accountId}/members/{memberId}": {
+      "schema": { "$ref": "#/entities/JointAccountMember" },
+      "description": "Member directory inside a shared joint account."
+    },
+    "/jointAccounts/{accountId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/JointAccountEntry" },
+      "description": "Deposits, joint expenses, and withdrawals recorded against a shared joint account."
+    },
+    "/users/{userId}/recurringRules/{ruleId}": {
+      "schema": { "$ref": "#/entities/RecurringRule" },
+      "description": "Per-user automatic recurring schedules for personal or joint account entries."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/CustomCategory" },
+      "description": "User-defined custom expense and income categories."
+    }
+  }
+}

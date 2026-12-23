@@ -1,0 +1,719 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerified() && request.auth.uid == userId;
+    }
+
+    function isValidCurrency(currency) {
+      return currency is string && currency in ['USD', 'EUR', 'GBP', 'INR', 'CAD', 'AUD', 'JPY'];
+    }
+
+    function isValidCategoryName(cat) {
+      return cat is string && cat.size() >= 1 && cat.size() <= 64 && cat.matches('^[^<>]+$');
+    }
+
+    function isValidTxCategory(cat) {
+      return isValidCategoryName(cat);
+    }
+
+    function isValidBudgetCategory(cat) {
+      return isValidCategoryName(cat) && cat != 'Settlement';
+    }
+
+    function isValidCustomCategory(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'kind', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'kind', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidCategoryName(data.name)
+        && data.kind is string && data.kind in ['expense', 'income']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupCategory(cat) {
+      return cat is string && cat in ['Trip', 'Home', 'Couple', 'Dining', 'Event', 'Other'];
+    }
+
+    function isValidSplitEntry(item) {
+      return item is map
+        && item.keys().hasAll(['memberId', 'memberName', 'amount', 'isSelf'])
+        && item.keys().hasOnly(['memberId', 'memberName', 'amount', 'isSelf'])
+        && isValidId(item.memberId)
+        && item.memberName is string && item.memberName.size() >= 1 && item.memberName.size() <= 80
+        && item.amount is number && item.amount >= 0 && item.amount <= 10000000
+        && item.isSelf is bool;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserSettings(data, userId) {
+      return data.keys().hasAll(['ownerId', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidCurrency(data.currency)
+        && data.monthlyIncomeGoal is number && data.monthlyIncomeGoal >= 0 && data.monthlyIncomeGoal <= 10000000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'title', 'amount', 'personalShare', 'category', 'date',
+          'notes', 'isShared', 'groupId', 'groupName', 'paidByMemberId', 'paidByMemberName',
+          'splitMethod', 'splits', 'settlementCounterpartyId', 'settlementCounterpartyName',
+          'settlementDirection', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'title', 'amount', 'personalShare', 'category', 'date',
+          'notes', 'isShared', 'groupId', 'groupName', 'paidByMemberId', 'paidByMemberName',
+          'splitMethod', 'splits', 'settlementCounterpartyId', 'settlementCounterpartyName',
+          'settlementDirection', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.type is string && data.type in ['expense', 'income', 'settlement']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && data.personalShare is number && data.personalShare >= 0 && data.personalShare <= data.amount
+        && isValidTxCategory(data.category)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.notes is string && data.notes.size() <= 500
+        && data.isShared is bool
+        && data.groupId is string && data.groupId.size() <= 128 && (data.groupId == '' || isValidId(data.groupId))
+        && data.groupName is string && data.groupName.size() <= 80
+        && isValidId(data.paidByMemberId)
+        && data.paidByMemberName is string && data.paidByMemberName.size() >= 1 && data.paidByMemberName.size() <= 80
+        && data.splitMethod is string && data.splitMethod in ['none', 'equal', 'exact', 'percentage']
+        && data.splits is list && data.splits.size() <= 12
+        && (data.splits.size() == 0 || isValidSplitEntry(data.splits[0]))
+        && data.settlementCounterpartyId is string && data.settlementCounterpartyId.size() <= 128
+        && (data.settlementCounterpartyId == '' || isValidId(data.settlementCounterpartyId))
+        && data.settlementCounterpartyName is string && data.settlementCounterpartyName.size() <= 80
+        && data.settlementDirection is string && data.settlementDirection in ['none', 'paid_to_them', 'received_from_them']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBudget(data, userId) {
+      return data.keys().hasAll(['ownerId', 'category', 'monthlyLimit', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'category', 'monthlyLimit', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidBudgetCategory(data.category)
+        && data.monthlyLimit is number && data.monthlyLimit > 0 && data.monthlyLimit <= 10000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroup(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidGroupCategory(data.category)
+        && data.description is string && data.description.size() <= 240
+        && data.defaultSplit is string && data.defaultSplit in ['equal', 'exact', 'percentage']
+        && data.simplifyDebts is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGroupMember(data, userId, groupId) {
+      return data.keys().hasAll(['ownerId', 'groupId', 'name', 'email', 'isSelf', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'groupId', 'name', 'email', 'isSelf', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.isSelf is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFriend(data, userId) {
+      return data.keys().hasAll(['ownerId', 'name', 'email', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'name', 'email', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecurringRule(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'type', 'title', 'amount', 'category', 'frequency', 'billingDay',
+          'startDate', 'nextDueDate', 'lastPostedDate', 'enabled', 'targetType',
+          'targetAccountId', 'targetAccountName', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'type', 'title', 'amount', 'category', 'frequency', 'billingDay',
+          'startDate', 'nextDueDate', 'lastPostedDate', 'enabled', 'targetType',
+          'targetAccountId', 'targetAccountName', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == userId
+        && data.type is string && data.type in ['expense', 'income']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && isValidTxCategory(data.category) && data.category != 'Settlement'
+        && data.frequency is string && data.frequency in ['monthly', 'quarterly', 'half_yearly', 'yearly']
+        && data.billingDay is number && data.billingDay >= 1 && data.billingDay <= 31
+        && data.startDate is string && data.startDate.size() == 10 && data.startDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.nextDueDate is string && data.nextDueDate.size() == 10 && data.nextDueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.lastPostedDate is string && data.lastPostedDate.size() <= 10 && (data.lastPostedDate == '' || data.lastPostedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))
+        && data.enabled is bool
+        && data.targetType is string && data.targetType in ['personal', 'joint']
+        && data.targetAccountId is string && data.targetAccountId.size() <= 128 && (data.targetAccountId == '' || isValidId(data.targetAccountId))
+        && data.targetAccountName is string && data.targetAccountName.size() <= 80
+        && data.notes is string && data.notes.size() <= 500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function parentGroupOwnedBy(userId, groupId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/groups/$(groupId))
+        && get(/databases/$(database)/documents/users/$(userId)/groups/$(groupId)).data.ownerId == userId;
+    }
+
+    // --- Collection Match Blocks ---
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isVerifiedOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'email', 'updatedAt']);
+      allow delete: if isValidId(userId) && isVerifiedOwner(userId);
+
+      match /settings/{settingId} {
+        allow get: if isValidId(userId) && isValidId(settingId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && settingId == 'preferences'
+          && isVerifiedOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && settingId == 'preferences'
+          && isVerifiedOwner(userId)
+          && isValidUserSettings(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['currency', 'monthlyIncomeGoal', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(settingId) && isVerifiedOwner(userId);
+      }
+
+      match /transactions/{transactionId} {
+        allow get: if isValidId(userId) && isValidId(transactionId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(transactionId)
+          && isVerifiedOwner(userId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (incoming().groupId == '' || parentGroupOwnedBy(userId, incoming().groupId));
+        allow update: if isValidId(userId) && isValidId(transactionId)
+          && isVerifiedOwner(userId)
+          && isValidTransaction(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'title', 'amount', 'personalShare', 'category', 'date',
+            'notes', 'isShared', 'groupId', 'groupName', 'paidByMemberId',
+            'paidByMemberName', 'splitMethod', 'splits', 'settlementCounterpartyId',
+            'settlementCounterpartyName', 'settlementDirection', 'updatedAt'
+          ])
+          && (incoming().groupId == '' || parentGroupOwnedBy(userId, incoming().groupId));
+        allow delete: if isValidId(userId) && isValidId(transactionId) && isVerifiedOwner(userId);
+      }
+
+      match /budgets/{budgetId} {
+        allow get: if isValidId(userId) && isValidId(budgetId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(budgetId)
+          && isVerifiedOwner(userId)
+          && isValidBudget(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(budgetId)
+          && isVerifiedOwner(userId)
+          && isValidBudget(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'monthlyLimit', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(budgetId) && isVerifiedOwner(userId);
+      }
+
+      match /groups/{groupId} {
+        allow get: if isValidId(userId) && isValidId(groupId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(groupId)
+          && isVerifiedOwner(userId)
+          && isValidGroup(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(groupId)
+          && isVerifiedOwner(userId)
+          && isValidGroup(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(groupId) && isVerifiedOwner(userId);
+
+        match /members/{memberId} {
+          allow get: if isValidId(userId) && isValidId(groupId) && isValidId(memberId) && isOwner(userId);
+          allow list: if isOwner(userId) && existing().ownerId == request.auth.uid && existing().groupId == groupId;
+          allow create: if isValidId(userId) && isValidId(groupId) && isValidId(memberId)
+            && isVerifiedOwner(userId)
+            && isValidGroupMember(incoming(), userId, groupId)
+            && incoming().createdAt == request.time
+            && incoming().updatedAt == request.time
+            && parentGroupOwnedBy(userId, groupId);
+          allow update: if isValidId(userId) && isValidId(groupId) && isValidId(memberId)
+            && isVerifiedOwner(userId)
+            && isValidGroupMember(incoming(), userId, groupId)
+            && incoming().ownerId == existing().ownerId
+            && incoming().groupId == existing().groupId
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'isSelf', 'updatedAt'])
+            && parentGroupOwnedBy(userId, groupId);
+          allow delete: if isValidId(userId) && isValidId(groupId) && isValidId(memberId) && isVerifiedOwner(userId);
+        }
+      }
+
+      match /friends/{friendId} {
+        allow get: if isValidId(userId) && isValidId(friendId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(friendId)
+          && isVerifiedOwner(userId)
+          && isValidFriend(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(friendId)
+          && isVerifiedOwner(userId)
+          && isValidFriend(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(friendId) && isVerifiedOwner(userId);
+      }
+
+      match /recurringRules/{ruleId} {
+        allow get: if isValidId(userId) && isValidId(ruleId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(ruleId)
+          && isVerifiedOwner(userId)
+          && isValidRecurringRule(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(ruleId)
+          && isVerifiedOwner(userId)
+          && isValidRecurringRule(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'type', 'title', 'amount', 'category', 'frequency', 'billingDay',
+            'startDate', 'nextDueDate', 'lastPostedDate', 'enabled', 'targetType',
+            'targetAccountId', 'targetAccountName', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(ruleId) && isVerifiedOwner(userId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(userId) && isValidId(categoryId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(categoryId)
+          && isVerifiedOwner(userId)
+          && isValidCustomCategory(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(categoryId)
+          && isVerifiedOwner(userId)
+          && isValidCustomCategory(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'kind', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(categoryId) && isVerifiedOwner(userId);
+      }
+    }
+
+    // --- Collaborative Email-Shared Groups ---
+    function authEmail() {
+      return request.auth.token.email.lower();
+    }
+
+    function hasAuthEmail() {
+      return isVerified() && 'email' in request.auth.token && request.auth.token.email is string;
+    }
+
+    function isSharedGroupMemberById(groupId) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/sharedGroups/$(groupId))
+        && (
+          get(/databases/$(database)/documents/sharedGroups/$(groupId)).data.createdByUid == request.auth.uid
+          || (
+            hasAuthEmail()
+            && (
+              authEmail() in get(/databases/$(database)/documents/sharedGroups/$(groupId)).data.memberEmails
+              || request.auth.token.email in get(/databases/$(database)/documents/sharedGroups/$(groupId)).data.memberEmails
+            )
+          )
+        );
+    }
+
+    function isValidSharedSplitEntry(item) {
+      return item is map
+        && item.keys().hasAll(['memberId', 'memberName', 'memberEmail', 'amount'])
+        && item.keys().hasOnly(['memberId', 'memberName', 'memberEmail', 'amount'])
+        && isValidId(item.memberId)
+        && item.memberName is string && item.memberName.size() >= 1 && item.memberName.size() <= 80
+        && item.memberEmail is string && item.memberEmail.size() <= 160
+        && item.amount is number && item.amount >= 0 && item.amount <= 10000000;
+    }
+
+    function isValidSharedGroup(data) {
+      return data.keys().hasAll(['createdByUid', 'name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'memberEmails', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['createdByUid', 'name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'memberEmails', 'createdAt', 'updatedAt'])
+        && isValidId(data.createdByUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidGroupCategory(data.category)
+        && data.description is string && data.description.size() <= 240
+        && data.defaultSplit is string && data.defaultSplit in ['equal', 'exact', 'percentage']
+        && data.simplifyDebts is bool
+        && data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 12
+        && data.memberEmails[0] is string && data.memberEmails[0].size() >= 3 && data.memberEmails[0].size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedGroupMember(data, groupId) {
+      return data.keys().hasAll(['groupId', 'name', 'email', 'uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['groupId', 'name', 'email', 'uid', 'createdAt', 'updatedAt'])
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.uid is string && data.uid.size() <= 128 && (data.uid == '' || isValidId(data.uid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSharedExpense(data, groupId) {
+      return data.keys().hasAll([
+          'groupId', 'groupName', 'createdByUid', 'createdByEmail', 'type', 'title',
+          'amount', 'category', 'date', 'notes', 'paidByMemberId', 'paidByMemberName',
+          'paidByMemberEmail', 'splitMethod', 'splits', 'settlementToMemberId',
+          'settlementToMemberName', 'settlementToMemberEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'groupId', 'groupName', 'createdByUid', 'createdByEmail', 'type', 'title',
+          'amount', 'category', 'date', 'notes', 'paidByMemberId', 'paidByMemberName',
+          'paidByMemberEmail', 'splitMethod', 'splits', 'settlementToMemberId',
+          'settlementToMemberName', 'settlementToMemberEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.groupId)
+        && data.groupId == groupId
+        && data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80
+        && isValidId(data.createdByUid)
+        && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160
+        && data.type is string && data.type in ['expense', 'settlement']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && isValidTxCategory(data.category)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.notes is string && data.notes.size() <= 500
+        && isValidId(data.paidByMemberId)
+        && data.paidByMemberName is string && data.paidByMemberName.size() >= 1 && data.paidByMemberName.size() <= 80
+        && data.paidByMemberEmail is string && data.paidByMemberEmail.size() <= 160
+        && data.splitMethod is string && data.splitMethod in ['none', 'equal', 'exact', 'percentage']
+        && data.splits is list && data.splits.size() <= 12
+        && (data.splits.size() == 0 || isValidSharedSplitEntry(data.splits[0]))
+        && data.settlementToMemberId is string && data.settlementToMemberId.size() <= 128
+        && (data.settlementToMemberId == '' || isValidId(data.settlementToMemberId))
+        && data.settlementToMemberName is string && data.settlementToMemberName.size() <= 80
+        && data.settlementToMemberEmail is string && data.settlementToMemberEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /sharedGroups/{groupId} {
+      allow get: if isValidId(groupId) && isVerified() && (
+        existing().createdByUid == request.auth.uid
+        || (hasAuthEmail() && (authEmail() in existing().memberEmails || request.auth.token.email in existing().memberEmails))
+      );
+      allow list: if hasAuthEmail() && authEmail() in existing().memberEmails;
+      allow create: if isValidId(groupId)
+        && hasAuthEmail()
+        && isValidSharedGroup(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && authEmail() in incoming().memberEmails
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(groupId)
+        && hasAuthEmail()
+        && authEmail() in existing().memberEmails
+        && isValidSharedGroup(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'category', 'description', 'defaultSplit', 'simplifyDebts', 'memberEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(groupId) && hasAuthEmail() && authEmail() in existing().memberEmails && existing().createdByUid == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get: if isValidId(groupId) && isValidId(memberId) && isSharedGroupMemberById(groupId);
+        allow list: if isSharedGroupMemberById(groupId);
+        allow create: if isValidId(groupId) && isValidId(memberId)
+          && isValidSharedGroupMember(incoming(), groupId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isSharedGroupMemberById(groupId);
+        allow update: if isValidId(groupId) && isValidId(memberId)
+          && isValidSharedGroupMember(incoming(), groupId)
+          && incoming().groupId == existing().groupId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'uid', 'updatedAt'])
+          && isSharedGroupMemberById(groupId);
+        allow delete: if isValidId(groupId) && isValidId(memberId) && isSharedGroupMemberById(groupId);
+      }
+
+      match /expenses/{expenseId} {
+        allow get: if isValidId(groupId) && isValidId(expenseId) && isSharedGroupMemberById(groupId);
+        allow list: if isSharedGroupMemberById(groupId);
+        allow create: if isValidId(groupId) && isValidId(expenseId)
+          && isValidSharedExpense(incoming(), groupId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isSharedGroupMemberById(groupId);
+        allow update: if isValidId(groupId) && isValidId(expenseId)
+          && isValidSharedExpense(incoming(), groupId)
+          && incoming().groupId == existing().groupId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'groupName', 'type', 'title', 'amount', 'category', 'date', 'notes',
+            'paidByMemberId', 'paidByMemberName', 'paidByMemberEmail', 'splitMethod',
+            'splits', 'settlementToMemberId', 'settlementToMemberName', 'settlementToMemberEmail',
+            'updatedAt'
+          ])
+          && isSharedGroupMemberById(groupId);
+        allow delete: if isValidId(groupId) && isValidId(expenseId) && isSharedGroupMemberById(groupId);
+      }
+    }
+
+    // --- Collaborative Joint Accounts ---
+    function isJointAccountMemberById(accountId) {
+      return isVerified()
+        && exists(/databases/$(database)/documents/jointAccounts/$(accountId))
+        && (
+          get(/databases/$(database)/documents/jointAccounts/$(accountId)).data.createdByUid == request.auth.uid
+          || (
+            hasAuthEmail()
+            && (
+              authEmail() in get(/databases/$(database)/documents/jointAccounts/$(accountId)).data.memberEmails
+              || request.auth.token.email in get(/databases/$(database)/documents/jointAccounts/$(accountId)).data.memberEmails
+            )
+          )
+        );
+    }
+
+    function isValidJointEntryCategory(cat) {
+      return isValidCategoryName(cat);
+    }
+
+    function isValidJointAccount(data) {
+      return data.keys().hasAll([
+          'createdByUid', 'name', 'institution', 'description', 'openingBalance',
+          'memberEmails', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'createdByUid', 'name', 'institution', 'description', 'openingBalance',
+          'memberEmails', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.createdByUid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.institution is string && data.institution.size() <= 80
+        && data.description is string && data.description.size() <= 240
+        && data.openingBalance is number && data.openingBalance >= 0 && data.openingBalance <= 10000000
+        && data.memberEmails is list && data.memberEmails.size() >= 1 && data.memberEmails.size() <= 12
+        && data.memberEmails[0] is string && data.memberEmails[0].size() >= 3 && data.memberEmails[0].size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJointAccountMember(data, accountId) {
+      return data.keys().hasAll(['accountId', 'name', 'email', 'uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['accountId', 'name', 'email', 'uid', 'createdAt', 'updatedAt'])
+        && isValidId(data.accountId)
+        && data.accountId == accountId
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.email is string && data.email.size() <= 160
+        && data.uid is string && data.uid.size() <= 128 && (data.uid == '' || isValidId(data.uid))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidJointAccountEntry(data, accountId) {
+      return data.keys().hasAll([
+          'accountId', 'accountName', 'createdByUid', 'createdByEmail', 'type',
+          'title', 'amount', 'category', 'date', 'notes', 'memberId', 'memberName',
+          'memberEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'accountId', 'accountName', 'createdByUid', 'createdByEmail', 'type',
+          'title', 'amount', 'category', 'date', 'notes', 'memberId', 'memberName',
+          'memberEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.accountId)
+        && data.accountId == accountId
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 80
+        && isValidId(data.createdByUid)
+        && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 160
+        && data.type is string && data.type in ['deposit', 'expense', 'withdrawal']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 10000000
+        && isValidJointEntryCategory(data.category)
+        && data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.notes is string && data.notes.size() <= 500
+        && isValidId(data.memberId)
+        && data.memberName is string && data.memberName.size() >= 1 && data.memberName.size() <= 80
+        && data.memberEmail is string && data.memberEmail.size() <= 160
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /jointAccounts/{accountId} {
+      allow get: if isValidId(accountId) && isVerified() && (
+        existing().createdByUid == request.auth.uid
+        || (hasAuthEmail() && (authEmail() in existing().memberEmails || request.auth.token.email in existing().memberEmails))
+      );
+      allow list: if hasAuthEmail() && authEmail() in existing().memberEmails;
+      allow create: if isValidId(accountId)
+        && hasAuthEmail()
+        && isValidJointAccount(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && authEmail() in incoming().memberEmails
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(accountId)
+        && hasAuthEmail()
+        && (existing().createdByUid == request.auth.uid || authEmail() in existing().memberEmails)
+        && isValidJointAccount(incoming())
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'institution', 'description', 'openingBalance', 'memberEmails', 'updatedAt'
+        ]);
+      allow delete: if isValidId(accountId) && hasAuthEmail() && existing().createdByUid == request.auth.uid;
+
+      match /members/{memberId} {
+        allow get: if isValidId(accountId) && isValidId(memberId) && isJointAccountMemberById(accountId);
+        allow list: if isJointAccountMemberById(accountId);
+        allow create: if isValidId(accountId) && isValidId(memberId)
+          && isValidJointAccountMember(incoming(), accountId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isJointAccountMemberById(accountId);
+        allow update: if isValidId(accountId) && isValidId(memberId)
+          && isValidJointAccountMember(incoming(), accountId)
+          && incoming().accountId == existing().accountId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'uid', 'updatedAt'])
+          && isJointAccountMemberById(accountId);
+        allow delete: if isValidId(accountId) && isValidId(memberId) && isJointAccountMemberById(accountId);
+      }
+
+      match /entries/{entryId} {
+        allow get: if isValidId(accountId) && isValidId(entryId) && isJointAccountMemberById(accountId);
+        allow list: if isJointAccountMemberById(accountId);
+        allow create: if isValidId(accountId) && isValidId(entryId)
+          && isValidJointAccountEntry(incoming(), accountId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && isJointAccountMemberById(accountId);
+        allow update: if isValidId(accountId) && isValidId(entryId)
+          && isValidJointAccountEntry(incoming(), accountId)
+          && incoming().accountId == existing().accountId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountName', 'type', 'title', 'amount', 'category', 'date',
+            'notes', 'memberId', 'memberName', 'memberEmail', 'updatedAt'
+          ])
+          && isJointAccountMemberById(accountId);
+        allow delete: if isValidId(accountId) && isValidId(entryId) && isJointAccountMemberById(accountId);
+      }
+    }
+  }
+}
