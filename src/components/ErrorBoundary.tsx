@@ -1,6 +1,6 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
-import { firebaseConfig } from '../lib/firebase';
+import { AppFirestoreError, firebaseConfig, getUserErrorMessage } from '../lib/firebase';
 
 interface Props {
   children: ReactNode;
@@ -20,20 +20,14 @@ export class ErrorBoundary extends Component<Props, State> {
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    const raw = error.message || 'An unexpected error occurred.';
-    const isQuotaError = raw.toLowerCase().includes('quota exceeded');
-    let parsedMessage = raw;
-    try {
-      const parsed = JSON.parse(raw);
-      if (parsed && typeof parsed.error === 'string') {
-        parsedMessage = `${parsed.error} (${parsed.operationType || 'operation'} on ${parsed.path || 'unknown path'})`;
-      }
-    } catch {
-      // keep raw message
-    }
+    const isQuotaError =
+      error instanceof AppFirestoreError
+        ? error.isQuotaError
+        : (error.message || '').toLowerCase().includes('quota exceeded');
+
     return {
       hasError: true,
-      errorMessage: parsedMessage,
+      errorMessage: getUserErrorMessage(error, 'An unexpected error occurred.'),
       isQuotaError,
     };
   }
@@ -59,7 +53,7 @@ export class ErrorBoundary extends Component<Props, State> {
                 ? 'Daily free-tier database usage has been reached. Quota resets at midnight Pacific Time.'
                 : this.state.errorMessage}
             </p>
-            {this.state.isQuotaError && (
+            {this.state.isQuotaError && firebaseConfig.projectId && firebaseConfig.firestoreDatabaseId && (
               <a
                 href={consoleLink}
                 target="_blank"

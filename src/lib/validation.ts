@@ -7,17 +7,35 @@ import type {
   TransactionCategory,
 } from '../types';
 
-export const ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
-export const DATE_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
-export const MAX_AMOUNT = 10_000_000;
-export const MAX_SPLITS = 12;
-export const MAX_TITLE_LENGTH = 120;
-export const MAX_NAME_LENGTH = 80;
-export const MAX_NOTES_LENGTH = 500;
-export const MAX_DESCRIPTION_LENGTH = 240;
-export const MAX_EMAIL_LENGTH = 160;
-export const MAX_CATEGORY_LENGTH = 64;
-export const CATEGORY_NAME_PATTERN = /^[^<>]+$/;
+import {
+  CATEGORY_NAME_PATTERN,
+  DATE_PATTERN,
+  ID_PATTERN,
+  MAX_AMOUNT,
+  MAX_CATEGORY_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_EMAIL_LENGTH,
+  MAX_ID_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_NOTES_LENGTH,
+  MAX_SPLITS,
+  MAX_TITLE_LENGTH,
+} from './constants';
+
+export {
+  CATEGORY_NAME_PATTERN,
+  DATE_PATTERN,
+  ID_PATTERN,
+  MAX_AMOUNT,
+  MAX_CATEGORY_LENGTH,
+  MAX_DESCRIPTION_LENGTH,
+  MAX_EMAIL_LENGTH,
+  MAX_ID_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_NOTES_LENGTH,
+  MAX_SPLITS,
+  MAX_TITLE_LENGTH,
+};
 
 export const CURRENCIES: Array<{ code: CurrencyCode; label: string; symbol: string }> = [
   { code: 'USD', label: 'US Dollar', symbol: '$' },

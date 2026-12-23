@@ -1,7 +1,9 @@
 /**
- * Security test specification verifying all "Dirty Dozen" adversarial payloads
- * against Tallybook's Firestore security rules.
- * Run with @firebase/rules-unit-testing against the Firebase Emulator when available.
+ * Declarative security test specification listing all "Dirty Dozen" adversarial payloads
+ * against PocketPool (Tallybook) Firestore security rules.
+ *
+ * NOTE: This file is a spec (not executed by `npm test`) because running live rule
+ * assertions with `@firebase/rules-unit-testing` requires Java and the Firebase Emulator.
  */
 export const dirtyDozenCases = [
   {
