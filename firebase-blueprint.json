@@ -724,7 +724,7 @@
     },
     "RecurringRule": {
       "title": "RecurringRule",
-      "description": "Automatic recurring expense or income schedule supporting monthly, quarterly, half-yearly, and yearly posting.",
+      "description": "Automatic recurring expense or income schedule supporting daily, monthly, quarterly, half-yearly, and yearly posting.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -753,7 +753,7 @@
         },
         "frequency": {
           "type": "string",
-          "enum": ["monthly", "quarterly", "half_yearly", "yearly"]
+          "enum": ["daily", "monthly", "quarterly", "half_yearly", "yearly"]
         },
         "billingDay": {
           "type": "number"

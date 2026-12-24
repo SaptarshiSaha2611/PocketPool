@@ -53,6 +53,7 @@ const VIEW_TITLES: Record<AppView, string> = {
 interface ToastState {
   message: string;
   tone: 'default' | 'error';
+  onUndo?: () => Promise<void>;
 }
 
 function AppShell() {
@@ -82,18 +83,24 @@ function AppShell() {
   } | null>(null);
 
   const [toast, setToast] = useState<ToastState | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
   const toastTimerRef = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string, tone: 'default' | 'error' = 'default') => {
-    setToast({ message, tone });
-    if (toastTimerRef.current !== null) {
-      window.clearTimeout(toastTimerRef.current);
-    }
-    toastTimerRef.current = window.setTimeout(
-      () => setToast((curr) => (curr?.message === message ? null : curr)),
-      tone === 'error' ? 5000 : 3200
-    );
-  }, []);
+  const showToast = useCallback(
+    (message: string, tone: 'default' | 'error' = 'default', onUndo?: () => Promise<void>) => {
+      setUndoBusy(false);
+      setToast({ message, tone, onUndo });
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      const duration = onUndo ? 6000 : tone === 'error' ? 5000 : 3200;
+      toastTimerRef.current = window.setTimeout(
+        () => setToast((curr) => (curr?.message === message ? null : curr)),
+        duration
+      );
+    },
+    []
+  );
 
   const reportError = useCallback(
     (err: unknown) => {
@@ -343,6 +350,16 @@ function AppShell() {
                   onLoadSample={actions.handleLoadSample}
                   loadingSample={actions.loadingSample}
                   onSettleUp={openSettle}
+                  quickPresets={personal.quickPresets}
+                  busyPresetId={actions.busyPresetId}
+                  customCategories={personal.customCategories}
+                  onRunQuickPreset={actions.handleRunQuickPreset}
+                  onCreateQuickPreset={actions.handleCreateQuickPreset}
+                  onUpdateQuickPreset={actions.handleUpdateQuickPreset}
+                  onDeleteQuickPreset={actions.handleDeleteQuickPreset}
+                  onAddCategory={actions.handleAddCategory}
+                  onRenameCategory={actions.handleRenameCategory}
+                  onDeleteCategory={actions.handleDeleteCategory}
                 />
               )}
 
@@ -496,11 +513,34 @@ function AppShell() {
       {toast && (
         <div
           role={toast.tone === 'error' ? 'alert' : 'status'}
-          className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md ${
+          className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md flex items-center gap-3 ${
             toast.tone === 'error' ? 'bg-red-700' : 'bg-slate-900'
           }`}
         >
-          {toast.message}
+          <span className="min-w-0">{toast.message}</span>
+          {toast.onUndo && (
+            <button
+              type="button"
+              disabled={undoBusy}
+              onClick={() => {
+                const undoFn = toast.onUndo;
+                if (!undoFn) return;
+                if (toastTimerRef.current !== null) {
+                  window.clearTimeout(toastTimerRef.current);
+                  toastTimerRef.current = null;
+                }
+                setUndoBusy(true);
+                void undoFn().catch((err) => {
+                  reportError(err);
+                }).finally(() => {
+                  setUndoBusy(false);
+                });
+              }}
+              className="text-xs font-semibold text-emerald-300 hover:text-emerald-200 underline underline-offset-2 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {undoBusy ? 'Undoing...' : 'Undo'}
+            </button>
+          )}
         </div>
       )}
     </div>

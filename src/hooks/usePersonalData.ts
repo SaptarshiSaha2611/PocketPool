@@ -8,6 +8,7 @@ import type {
   FriendRecord,
   GroupMemberRecord,
   GroupRecord,
+  QuickPresetRecord,
   TransactionRecord,
   UserSettings,
 } from '../types';
@@ -36,6 +37,7 @@ export function usePersonalData(
   const [legacyGroupMembers, setLegacyGroupMembers] = useState<Record<string, GroupMemberRecord[]>>({});
   const [friends, setFriends] = useState<FriendRecord[]>([]);
   const [customCategories, setCustomCategories] = useState<CustomCategoryRecord[]>([]);
+  const [quickPresets, setQuickPresets] = useState<QuickPresetRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [truncated, setTruncated] = useState<Record<string, TruncationItem>>({});
 
@@ -59,6 +61,7 @@ export function usePersonalData(
       setLegacyGroupMembers({});
       setFriends([]);
       setCustomCategories([]);
+      setQuickPresets([]);
       setTruncated({});
       setDataLoading(false);
       return;
@@ -153,6 +156,21 @@ export function usePersonalData(
       (err) => reportError(OperationType.LIST, catPath, err)
     );
 
+    const presetPath = `users/${uid}/quickPresets`;
+    const unsubPresets = onSnapshot(
+      query(collection(db, presetPath), where('ownerId', '==', uid), limit(QUERY_LIMITS.quickPresets)),
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<QuickPresetRecord, 'id'>),
+        }));
+        items.sort((a, b) => a.title.localeCompare(b.title));
+        setQuickPresets(items);
+        markTruncated('quickPresets', 'Quick add buttons', QUERY_LIMITS.quickPresets, snap.size);
+      },
+      (err) => reportError(OperationType.LIST, presetPath, err)
+    );
+
     return () => {
       unsubSettings();
       unsubTx();
@@ -160,6 +178,7 @@ export function usePersonalData(
       unsubGroups();
       unsubFriends();
       unsubCategories();
+      unsubPresets();
     };
   }, [authReady, uid, onError]);
 
@@ -213,6 +232,7 @@ export function usePersonalData(
     legacyGroupMembers,
     friends,
     customCategories,
+    quickPresets,
     dataLoading,
     truncatedItems: Object.values(truncated),
   };

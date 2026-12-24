@@ -25,6 +25,7 @@ export const QUERY_LIMITS = {
   groups: 50,
   friends: 100,
   recurringRules: 100,
+  quickPresets: 50,
   categories: 100,
   sharedGroups: 50,
   sharedGroupMembers: 50,

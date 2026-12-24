@@ -116,6 +116,7 @@ export const RECURRING_FREQUENCIES: Array<{
   shortLabel: string;
   months: number;
 }> = [
+  { value: 'daily', label: 'Daily', shortLabel: 'Every day', months: 0 },
   { value: 'monthly', label: 'Monthly', shortLabel: 'Every month', months: 1 },
   { value: 'quarterly', label: 'Quarterly', shortLabel: 'Every 3 months', months: 3 },
   { value: 'half_yearly', label: 'Half-yearly', shortLabel: 'Every 6 months', months: 6 },
@@ -134,6 +135,7 @@ export function recurringMonthlyEquivalent(
   amount: number,
   freq: import('../types').RecurringFrequency
 ): number {
+  if (freq === 'daily') return roundMoney(amount * 30);
   return roundMoney(amount / recurringFrequencyMonths(freq));
 }
 
@@ -141,12 +143,13 @@ export function recurringAnnualEquivalent(
   amount: number,
   freq: import('../types').RecurringFrequency
 ): number {
+  if (freq === 'daily') return roundMoney(amount * 365);
   return roundMoney((amount * 12) / recurringFrequencyMonths(freq));
 }
 
 /**
- * Advances a YYYY-MM-DD recurring date by 1, 3, 6, or 12 months, preserving the
- * intended billing day (clamped to the target month's last calendar day).
+ * Advances a YYYY-MM-DD recurring date by 1 day (daily) or 1, 3, 6, or 12 months,
+ * preserving the intended billing day (clamped to the target month's last calendar day).
  */
 export function advanceRecurringDate(
   isoDate: string,
@@ -156,6 +159,11 @@ export function advanceRecurringDate(
   const [yRaw, mRaw, dRaw] = isoDate.split('-').map(Number);
   const year = Number.isFinite(yRaw) ? yRaw : new Date().getFullYear();
   const monthIndex = Number.isFinite(mRaw) ? mRaw - 1 : new Date().getMonth();
+  if (freq === 'daily') {
+    const day = Number.isFinite(dRaw) ? dRaw : new Date().getDate();
+    const next = new Date(year, monthIndex, day + 1);
+    return `${next.getFullYear()}-${String(next.getMonth() + 1).padStart(2, '0')}-${String(next.getDate()).padStart(2, '0')}`;
+  }
   const desiredDay = Math.min(31, Math.max(1, billingDay ?? dRaw ?? 1));
   const step = recurringFrequencyMonths(freq);
   const totalMonths = year * 12 + monthIndex + step;

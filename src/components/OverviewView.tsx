@@ -4,12 +4,16 @@ import type {
   AppView,
   BudgetRecord,
   CurrencyCode,
+  CustomCategoryKind,
+  CustomCategoryRecord,
   FriendBalanceSummary,
   JointAccountEntryRecord,
   JointAccountRecord,
+  QuickPresetRecord,
   SettlementDirection,
   TransactionRecord,
 } from '../types';
+import type { QuickPresetInput } from '../lib/firestoreService';
 import {
   computeBudgetStatuses,
   computeCashFlow,
@@ -19,6 +23,7 @@ import {
   formatMonthLabel,
 } from '../lib/accounting';
 import { SpendingChartsPanel, type ChartEntry } from './SpendingChartsPanel';
+import { QuickAddBar } from './quickAdd/QuickAddBar';
 
 interface OverviewViewProps {
   transactions: TransactionRecord[];
@@ -43,6 +48,16 @@ interface OverviewViewProps {
     groupId?: string;
     groupName?: string;
   }) => void;
+  quickPresets: QuickPresetRecord[];
+  busyPresetId: string | null;
+  customCategories: CustomCategoryRecord[];
+  onRunQuickPreset: (preset: QuickPresetRecord) => Promise<void>;
+  onCreateQuickPreset: (input: QuickPresetInput) => Promise<void>;
+  onUpdateQuickPreset: (presetId: string, input: QuickPresetInput) => Promise<void>;
+  onDeleteQuickPreset: (preset: QuickPresetRecord) => Promise<void>;
+  onAddCategory: (name: string, kind: CustomCategoryKind) => Promise<CustomCategoryRecord>;
+  onRenameCategory: (category: CustomCategoryRecord, newName: string) => Promise<string>;
+  onDeleteCategory: (category: CustomCategoryRecord) => Promise<void>;
 }
 
 export function OverviewView({
@@ -60,6 +75,16 @@ export function OverviewView({
   onLoadSample,
   loadingSample,
   onSettleUp,
+  quickPresets,
+  busyPresetId,
+  customCategories,
+  onRunQuickPreset,
+  onCreateQuickPreset,
+  onUpdateQuickPreset,
+  onDeleteQuickPreset,
+  onAddCategory,
+  onRenameCategory,
+  onDeleteCategory,
 }: OverviewViewProps) {
   const cashFlow = useMemo(
     () => computeCashFlow(transactions, selectedMonth),
@@ -74,22 +99,6 @@ export function OverviewView({
   const budgetStatuses = useMemo(
     () => computeBudgetStatuses(budgets, transactions, selectedMonth).slice(0, 4),
     [budgets, transactions, selectedMonth]
-  );
-
-  const owedToYou = useMemo(
-    () =>
-      friendBalances
-        .filter((f) => f.netBalance > 0.005)
-        .reduce((sum, f) => sum + f.netBalance, 0),
-    [friendBalances]
-  );
-
-  const youOwe = useMemo(
-    () =>
-      friendBalances
-        .filter((f) => f.netBalance < -0.005)
-        .reduce((sum, f) => sum + Math.abs(f.netBalance), 0),
-    [friendBalances]
   );
 
   const recentTx = useMemo(
@@ -152,35 +161,55 @@ export function OverviewView({
     return { balance, monthDeposits, monthExpenses, monthWithdrawals };
   }, [jointAccounts, jointEntriesByAccount, selectedMonth]);
 
+  const quickAddBar = (
+    <QuickAddBar
+      presets={quickPresets}
+      currency={currency}
+      busyPresetId={busyPresetId}
+      jointAccounts={jointAccounts}
+      customCategories={customCategories}
+      onRunPreset={onRunQuickPreset}
+      onCreatePreset={onCreateQuickPreset}
+      onUpdatePreset={onUpdateQuickPreset}
+      onDeletePreset={onDeleteQuickPreset}
+      onAddCategory={onAddCategory}
+      onRenameCategory={onRenameCategory}
+      onDeleteCategory={onDeleteCategory}
+    />
+  );
+
   if (transactions.length === 0 && jointAccounts.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-xl p-10 sm:p-14 text-center max-w-2xl mx-auto mt-6">
-        <p className="text-xs font-medium text-[#0D6E5C] mb-2">Welcome to PocketPool</p>
-        <h2 className="font-display text-2xl font-semibold text-slate-900 mb-3 [text-wrap:balance]">
-          Your unified personal and shared ledger is ready.
-        </h2>
-        <p className="text-sm text-slate-600 leading-relaxed mb-8">
-          Start by logging your first personal expense, income deposit, or shared bill—or load a
-          sample ledger with roommate rent, a weekend trip, and monthly budgets to see how
-          everything reconciles.
-        </p>
-        <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
-          <button
-            type="button"
-            onClick={onAddNew}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Plus className="w-4 h-4" />
-            Add first transaction
-          </button>
-          <button
-            type="button"
-            onClick={onLoadSample}
-            disabled={loadingSample}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            {loadingSample ? 'Loading sample ledger...' : 'Load sample ledger'}
-          </button>
+      <div className="space-y-6 max-w-2xl mx-auto mt-4">
+        {quickAddBar}
+        <div className="bg-white border border-slate-200 rounded-xl p-10 sm:p-14 text-center">
+          <p className="text-xs font-medium text-[#0D6E5C] mb-2">Welcome to PocketPool</p>
+          <h2 className="font-display text-2xl font-semibold text-slate-900 mb-3 [text-wrap:balance]">
+            Your unified personal and shared ledger is ready.
+          </h2>
+          <p className="text-sm text-slate-600 leading-relaxed mb-8">
+            Start by logging your first personal expense, income deposit, or shared bill—or load a
+            sample ledger with roommate rent, a weekend trip, and monthly budgets to see how
+            everything reconciles.
+          </p>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={onAddNew}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              Add first transaction
+            </button>
+            <button
+              type="button"
+              onClick={onLoadSample}
+              disabled={loadingSample}
+              className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 hover:bg-slate-50 disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {loadingSample ? 'Loading sample ledger...' : 'Load sample ledger'}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -209,8 +238,11 @@ export function OverviewView({
         </div>
       </div>
 
-      {/* 4-column KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
+      {/* Quick Add Buttons */}
+      {quickAddBar}
+
+      {/* 2-column KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
           <p className="text-xs text-slate-500 mb-1.5">True personal spending</p>
           <p className="font-mono text-2xl font-semibold font-tabular text-slate-900">
@@ -235,28 +267,6 @@ export function OverviewView({
             Income {formatCurrency(cashFlow.incomeTotal, currency)}
             {cashFlow.reimbursementsReceived > 0 &&
               ` · +${formatCurrency(cashFlow.reimbursementsReceived, currency)} settled`}
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500 mb-1.5">You are owed</p>
-          <p className="font-mono text-2xl font-semibold font-tabular text-[#0D6E5C]">
-            {formatCurrency(owedToYou, currency)}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">
-            Across open shared expenses
-          </p>
-        </div>
-
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500 mb-1.5">You owe</p>
-          <p className="font-mono text-2xl font-semibold font-tabular text-red-700">
-            {formatCurrency(youOwe, currency)}
-          </p>
-          <p className="text-xs text-slate-500 mt-1.5">
-            {cashFlow.incomeTotal > 0
-              ? `Real savings rate ${cashFlow.savingsRate.toFixed(1)}%`
-              : 'Pending friend balances'}
           </p>
         </div>
       </div>

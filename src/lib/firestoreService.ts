@@ -33,6 +33,13 @@ export {
 } from './firestore/recurring';
 
 export {
+  createQuickPreset,
+  deleteQuickPreset,
+  updateQuickPreset,
+  type QuickPresetInput,
+} from './firestore/quickPresets';
+
+export {
   addSharedGroupMember,
   createSharedExpense,
   createSharedGroupWithMembers,

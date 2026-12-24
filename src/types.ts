@@ -171,7 +171,7 @@ export interface FriendRecord {
 
 export type AppView = 'overview' | 'transactions' | 'budgets' | 'recurring' | 'groups' | 'joint' | 'friends';
 
-export type RecurringFrequency = 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
+export type RecurringFrequency = 'daily' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
 
 export type RecurringTargetType = 'personal' | 'joint';
 
@@ -188,6 +188,21 @@ export interface RecurringRuleRecord {
   nextDueDate: string; // YYYY-MM-DD
   lastPostedDate: string; // '' or YYYY-MM-DD
   enabled: boolean;
+  targetType: RecurringTargetType;
+  targetAccountId: string;
+  targetAccountName: string;
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface QuickPresetRecord {
+  id: string;
+  ownerId: string;
+  type: 'expense' | 'income';
+  title: string;
+  amount: number;
+  category: ExpenseCategory | IncomeCategory;
   targetType: RecurringTargetType;
   targetAccountId: string;
   targetAccountName: string;

@@ -235,12 +235,29 @@ service cloud.firestore {
         && isBoundedStr(data.title, 1, 120)
         && isPosNum(data.amount, 10000000)
         && isValidCategoryName(data.category) && data.category != 'Settlement'
-        && data.frequency is string && data.frequency in ['monthly', 'quarterly', 'half_yearly', 'yearly']
+        && data.frequency is string && data.frequency in ['daily', 'monthly', 'quarterly', 'half_yearly', 'yearly']
         && isBoundedNum(data.billingDay, 1, 31)
         && isDateStr(data.startDate)
         && isDateStr(data.nextDueDate)
         && isOptDateStr(data.lastPostedDate)
         && data.enabled is bool
+        && data.targetType is string && data.targetType in ['personal', 'joint']
+        && isOptId(data.targetAccountId)
+        && isOptStr(data.targetAccountName, 80)
+        && isOptStr(data.notes, 500)
+        && hasTimestamps(data);
+    }
+
+    function isValidQuickPreset(data, userId) {
+      return hasExactKeys(data, [
+          'ownerId', 'type', 'title', 'amount', 'category', 'targetType',
+          'targetAccountId', 'targetAccountName', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.ownerId) && data.ownerId == userId
+        && data.type is string && data.type in ['expense', 'income']
+        && isBoundedStr(data.title, 1, 120)
+        && isPosNum(data.amount, 10000000)
+        && isValidCategoryName(data.category) && data.category != 'Settlement'
         && data.targetType is string && data.targetType in ['personal', 'joint']
         && isOptId(data.targetAccountId)
         && isOptStr(data.targetAccountName, 80)
@@ -470,6 +487,21 @@ service cloud.firestore {
             'targetAccountId', 'targetAccountName', 'notes', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(ruleId) && isVerifiedOwner(userId);
+      }
+
+      match /quickPresets/{presetId} {
+        allow get: if isValidId(userId) && isValidId(presetId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(presetId) && isVerifiedOwner(userId)
+          && isValidQuickPreset(incoming(), userId) && isCreateStamped();
+        allow update: if isValidId(userId) && isValidId(presetId) && isVerifiedOwner(userId)
+          && isValidQuickPreset(incoming(), userId)
+          && incoming().ownerId == existing().ownerId
+          && isUpdateStamped([
+            'type', 'title', 'amount', 'category', 'targetType',
+            'targetAccountId', 'targetAccountName', 'notes', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(presetId) && isVerifiedOwner(userId);
       }
 
       match /categories/{categoryId} {

@@ -5,6 +5,8 @@ import {
   distributeEqualSplits,
   distributePercentSplits,
   makeSafeCategorySlug,
+  recurringAnnualEquivalent,
+  recurringMonthlyEquivalent,
   splitCategoryPath,
   validateCategoryName,
   validateSplits,
@@ -60,7 +62,12 @@ test('validateSplits rejects mismatched totals, excessive participants, and inva
   );
 });
 
-test('advanceRecurringDate clamps end-of-month dates across shorter months', () => {
+test('advanceRecurringDate handles daily rollover and clamps end-of-month dates', () => {
+  assert.equal(advanceRecurringDate('2026-01-31', 'daily', 31), '2026-02-01');
+  assert.equal(advanceRecurringDate('2024-02-28', 'daily', 28), '2024-02-29');
+  assert.equal(advanceRecurringDate('2026-12-31', 'daily', 31), '2027-01-01');
+  assert.equal(recurringMonthlyEquivalent(10, 'daily'), 300);
+  assert.equal(recurringAnnualEquivalent(10, 'daily'), 3650);
   assert.equal(advanceRecurringDate('2026-01-31', 'monthly', 31), '2026-02-28');
   assert.equal(advanceRecurringDate('2026-02-28', 'monthly', 31), '2026-03-31');
   assert.equal(advanceRecurringDate('2024-01-31', 'monthly', 31), '2024-02-29');

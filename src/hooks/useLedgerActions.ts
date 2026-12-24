@@ -8,6 +8,7 @@ import {
   createFriend,
   createJointAccountEntry,
   createJointAccountWithMembers,
+  createQuickPreset,
   createRecurringRule,
   createSharedExpense,
   createSharedGroupWithMembers,
@@ -17,6 +18,7 @@ import {
   deleteFriend,
   deleteGroup,
   deleteJointAccountEntry,
+  deleteQuickPreset,
   deleteRecurringRule,
   deleteSharedExpense,
   deleteTransaction,
@@ -32,14 +34,17 @@ import {
   toggleRecurringRule,
   updateJointAccount,
   updateJointAccountEntry,
+  updateQuickPreset,
   updateRecurringRule,
   updateSharedExpense,
   updateTransaction,
   upsertBudget,
   type JointAccountEntryInput,
+  type QuickPresetInput,
   type RecurringRuleInput,
   type TransactionInput,
 } from '../lib/firestoreService';
+import { formatCurrency } from '../lib/accounting';
 import {
   advanceRecurringDate,
   recurringFrequencyLabel,
@@ -60,6 +65,7 @@ import type {
   JointAccountEntryRecord,
   JointAccountMemberRecord,
   JointAccountRecord,
+  QuickPresetRecord,
   RecurringFrequency,
   RecurringRuleRecord,
   TransactionRecord,
@@ -85,7 +91,11 @@ export interface UseLedgerActionsOptions {
   editingTx: TransactionRecord | null;
   removeCollaborativeGroup: (groupId: string, memberIds: string[]) => Promise<void>;
   removeJointAccount: (accountId: string, memberIds: string[], entryIds: string[]) => Promise<void>;
-  showToast: (msg: string, tone?: 'default' | 'error') => void;
+  showToast: (
+    msg: string,
+    tone?: 'default' | 'error',
+    onUndo?: () => Promise<void>
+  ) => void;
 }
 
 export function useLedgerActions({
@@ -111,6 +121,7 @@ export function useLedgerActions({
 }: UseLedgerActionsOptions) {
   const [busyRecurringRuleId, setBusyRecurringRuleId] = useState<string | null>(null);
   const [approvingAllRecurring, setApprovingAllRecurring] = useState(false);
+  const [busyPresetId, setBusyPresetId] = useState<string | null>(null);
   const [loadingSample, setLoadingSample] = useState(false);
 
   const reportToastError = (err: unknown, fallback?: string) => {
@@ -640,6 +651,105 @@ export function useLedgerActions({
     }
   };
 
+  const handleCreateQuickPreset = async (input: QuickPresetInput) => {
+    if (!uid) return;
+    await createQuickPreset(uid, input);
+    showToast(`Quick button "${input.title}" saved`);
+  };
+
+  const handleUpdateQuickPreset = async (presetId: string, input: QuickPresetInput) => {
+    if (!uid) return;
+    await updateQuickPreset(uid, presetId, input);
+    showToast(`Updated "${input.title}"`);
+  };
+
+  const handleDeleteQuickPreset = async (preset: QuickPresetRecord) => {
+    if (!uid) return;
+    try {
+      await deleteQuickPreset(uid, preset.id);
+      showToast(`Removed "${preset.title}"`);
+    } catch (err) {
+      reportToastError(err, 'Could not remove quick button.');
+      throw err;
+    }
+  };
+
+  const handleRunQuickPreset = async (preset: QuickPresetRecord) => {
+    if (!uid || !user) return;
+    const today = todayIsoDate();
+    const formatted = formatCurrency(preset.amount, settings.currency);
+
+    setBusyPresetId(preset.id);
+    try {
+      if (preset.targetType === 'joint' && preset.targetAccountId) {
+        const account = jointAccounts.find((a) => a.id === preset.targetAccountId);
+        if (!account) {
+          showToast(
+            `Joint account "${preset.targetAccountName || 'selected account'}" is no longer available. Edit this button to pick another.`,
+            'error'
+          );
+          return;
+        }
+        const entryId = await createJointAccountEntry(user, {
+          accountId: account.id,
+          accountName: account.name,
+          type: preset.type === 'income' ? 'deposit' : 'expense',
+          title: preset.title,
+          amount: preset.amount,
+          category: preset.category,
+          date: today,
+          notes: preset.notes,
+          memberId: user.uid,
+          memberName: selfName,
+          memberEmail: userEmailLower,
+        });
+        showToast(
+          `Added ${preset.title} (${formatted}) to ${account.name}`,
+          'default',
+          async () => {
+            await deleteJointAccountEntry(account.id, entryId);
+            showToast(`Undid ${preset.title}`);
+          }
+        );
+        return;
+      }
+
+      const txId = await createTransaction(uid, {
+        type: preset.type,
+        title: preset.title,
+        amount: preset.amount,
+        personalShare: preset.type === 'expense' ? preset.amount : 0,
+        category: preset.category,
+        date: today,
+        notes: preset.notes,
+        isShared: false,
+        groupId: '',
+        groupName: '',
+        paidByMemberId: 'self',
+        paidByMemberName: selfName,
+        paidByMemberEmail: '',
+        splitMethod: 'none',
+        splits: [],
+        settlementCounterpartyId: '',
+        settlementCounterpartyName: '',
+        settlementCounterpartyEmail: '',
+        settlementDirection: 'none',
+      });
+      showToast(
+        `Added ${preset.title} (${formatted})`,
+        'default',
+        async () => {
+          await deleteTransaction(uid, txId);
+          showToast(`Undid ${preset.title}`);
+        }
+      );
+    } catch (err) {
+      reportToastError(err, `Could not save "${preset.title}".`);
+    } finally {
+      setBusyPresetId(null);
+    }
+  };
+
   const handleLoadSample = async () => {
     if (!user) return;
     setLoadingSample(true);
@@ -656,6 +766,7 @@ export function useLedgerActions({
   return {
     busyRecurringRuleId,
     approvingAllRecurring,
+    busyPresetId,
     loadingSample,
     handleSaveTransaction,
     handleDeleteTx,
@@ -687,6 +798,10 @@ export function useLedgerActions({
     handleDenyRecurringRule,
     handleApproveAllRecurringRules,
     handleDeleteRecurringRule,
+    handleCreateQuickPreset,
+    handleUpdateQuickPreset,
+    handleDeleteQuickPreset,
+    handleRunQuickPreset,
     handleLoadSample,
   };
 }

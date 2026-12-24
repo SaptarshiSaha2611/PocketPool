@@ -13,12 +13,12 @@
 | --- | --- | --- |
 | `MAX_AMOUNT` | `10,000,000` | Amounts, `monthlyLimit`, `monthlyIncomeGoal`, `openingBalance`, split amounts |
 | `MAX_SPLITS` / `MAX_MEMBER_EMAILS` | `12` | `splits` array size and `memberEmails` array size |
-| `MAX_TITLE_LENGTH` | `120` | Transaction, shared expense, joint entry, and recurring rule `title` |
+| `MAX_TITLE_LENGTH` | `120` | Transaction, shared expense, joint entry, recurring rule, and quick preset `title` |
 | `MAX_NAME_LENGTH` | `80` | Display names, member names, friend names, group/account names, `institution`, `targetAccountName`, counterparty names |
 | `MAX_NOTES_LENGTH` | `500` | `notes` |
 | `MAX_DESCRIPTION_LENGTH` | `240` | Group and joint account `description` |
 | `MAX_EMAIL_LENGTH` | `160` | `email`, `createdByEmail`, `memberEmail`, `paidByMemberEmail`, `settlementToMemberEmail` (required emails min length `3`) |
-| `MAX_CATEGORY_LENGTH` | `64` | Category names (`^[^<>]+$`; budgets & recurring rules also forbid `'Settlement'`) |
+| `MAX_CATEGORY_LENGTH` | `64` | Category names (`^[^<>]+$`; budgets, recurring rules & quick presets also forbid `'Settlement'`) |
 | `MAX_PHOTO_URL_LENGTH` | `500` | `users/{uid}.photoURL` |
 | `MAX_ID_LENGTH` | `128` | Document IDs and foreign-key IDs (`^[a-zA-Z0-9_\-]+$`) |
 | `DATE_PATTERN` | `^[0-9]{4}-[0-9]{2}-[0-9]{2}$` | Exact length `10` (`lastPostedDate` may be `''`) |

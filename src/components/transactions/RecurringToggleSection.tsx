@@ -47,7 +47,7 @@ export function RecurringToggleSection({
 
       {enabled && (
         <div className="space-y-2 bg-slate-50/80 p-3.5 rounded-lg border border-slate-200/80">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
             {RECURRING_FREQUENCIES.map((opt) => (
               <button
                 key={opt.value}

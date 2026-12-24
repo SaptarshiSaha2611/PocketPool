@@ -234,7 +234,7 @@ export function RecurringView({
       {/* Header row */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-slate-600">
-          Schedule recurring bills or income—monthly, quarterly, half-yearly, or yearly. Due entries send a notification so you can approve or deny before anything is added.
+          Schedule recurring bills or income—daily, monthly, quarterly, half-yearly, or yearly. Due entries send a notification so you can approve or deny before anything is added.
         </p>
         <button
           type="button"
@@ -291,6 +291,7 @@ export function RecurringView({
           {(
             [
               { id: 'all', label: 'All' },
+              { id: 'daily', label: 'Daily' },
               { id: 'monthly', label: 'Monthly' },
               { id: 'quarterly', label: 'Quarterly' },
               { id: 'half_yearly', label: 'Half-yearly' },
@@ -325,7 +326,7 @@ export function RecurringView({
           <p className="text-sm text-slate-600 leading-relaxed mb-7">
             Add bills like internet (539/month), rent, subscriptions, or insurance once and turn
             reminders on. Whenever one is due, PocketPool notifies you so you can approve to add it
-            or deny to skip that cycle—monthly, quarterly, half-yearly, or yearly.
+            or deny to skip that cycle—daily, monthly, quarterly, half-yearly, or yearly.
           </p>
           <button
             type="button"
@@ -386,7 +387,9 @@ export function RecurringView({
                         </td>
                         <td className="py-3.5 px-4 text-slate-700 whitespace-nowrap">
                           <p>{recurringFrequencyLabel(rule.frequency)}</p>
-                          <p className="text-xs text-slate-500">Day {rule.billingDay}</p>
+                          <p className="text-xs text-slate-500">
+                            {rule.frequency === 'daily' ? 'Every day' : `Day ${rule.billingDay}`}
+                          </p>
                         </td>
                         <td className="py-3.5 px-4 whitespace-nowrap">
                           <p
@@ -609,7 +612,7 @@ export function RecurringView({
 
               <div>
                 <span className="block text-xs font-medium text-slate-700 mb-1.5">Repeat frequency</span>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   {RECURRING_FREQUENCIES.map((opt) => (
                     <button
                       key={opt.value}
@@ -627,7 +630,7 @@ export function RecurringView({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-4">
+              <div className={`grid gap-4 ${frequency === 'daily' ? 'grid-cols-1' : 'grid-cols-2'}`}>
                 <div>
                   <label htmlFor="rec-date" className="block text-xs font-medium text-slate-700 mb-1">
                     {editingRule ? 'Next due date' : 'First due date'}
@@ -642,21 +645,23 @@ export function RecurringView({
                   />
                 </div>
 
-                <div>
-                  <label htmlFor="rec-day" className="block text-xs font-medium text-slate-700 mb-1">
-                    Billing day (1–31)
-                  </label>
-                  <input
-                    id="rec-day"
-                    type="number"
-                    min="1"
-                    max="31"
-                    required
-                    value={billingDayStr}
-                    onChange={(e) => setBillingDayStr(e.target.value)}
-                    className="w-full px-3 py-2 text-sm font-mono font-tabular border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
-                  />
-                </div>
+                {frequency !== 'daily' && (
+                  <div>
+                    <label htmlFor="rec-day" className="block text-xs font-medium text-slate-700 mb-1">
+                      Billing day (1–31)
+                    </label>
+                    <input
+                      id="rec-day"
+                      type="number"
+                      min="1"
+                      max="31"
+                      required
+                      value={billingDayStr}
+                      onChange={(e) => setBillingDayStr(e.target.value)}
+                      className="w-full px-3 py-2 text-sm font-mono font-tabular border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
+                    />
+                  </div>
+                )}
               </div>
 
               {jointAccounts.length > 0 && (
