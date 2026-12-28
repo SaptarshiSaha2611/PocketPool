@@ -16,9 +16,11 @@ import type {
   JointAccountEntryRecord,
   JointAccountEntryType,
   JointAccountMemberRecord,
+  JointAccountMemberSummary,
   JointAccountRecord,
 } from '../../types';
-import { ALL_JOINT_CATEGORIES, mergeCategories } from '../../lib/validation';
+import { ALL_JOINT_CATEGORIES, isJointPoolExpense, mergeCategories } from '../../lib/validation';
+import { isEmailLike, normalizeInviteMemberInput } from '../../lib/firestore/helpers';
 import {
   computeJointAccountSummary,
   exportJointEntriesCsv,
@@ -47,8 +49,10 @@ interface JointAccountDetailProps {
   onEditAccount: () => void;
   onDeleteAccount: () => Promise<void>;
   onAddMember: (name: string, email: string) => Promise<void>;
+  onLinkMemberEmail: (member: JointAccountMemberRecord, email: string) => Promise<void>;
   onRemoveMember: (member: JointAccountMemberRecord) => Promise<void>;
   onOpenEntry: (type: JointAccountEntryType, existing?: JointAccountEntryRecord) => void;
+  onReimburseMember: (member: JointAccountMemberSummary) => Promise<void>;
   onDeleteEntry: (entryId: string) => Promise<void>;
 }
 
@@ -68,13 +72,17 @@ export function JointAccountDetail({
   onEditAccount,
   onDeleteAccount,
   onAddMember,
+  onLinkMemberEmail,
   onRemoveMember,
   onOpenEntry,
+  onReimburseMember,
   onDeleteEntry,
 }: JointAccountDetailProps) {
   const [newMemberName, setNewMemberName] = useState('');
   const [newMemberEmail, setNewMemberEmail] = useState('');
   const [addingMember, setAddingMember] = useState(false);
+  const [linkingMemberId, setLinkingMemberId] = useState<string | null>(null);
+  const [reimbursingKey, setReimbursingKey] = useState<string | null>(null);
   const [entryFilter, setEntryFilter] = useState<EntryFilter>('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -98,16 +106,40 @@ export function JointAccountDetail({
 
   const handleAddMemberSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newMemberName.trim()) return;
+    const normalized = normalizeInviteMemberInput(newMemberName, newMemberEmail);
+    if (!normalized.name && !normalized.email) return;
     setAddingMember(true);
     try {
-      await onAddMember(newMemberName.trim(), newMemberEmail.trim());
+      await onAddMember(normalized.name, normalized.email);
       setNewMemberName('');
       setNewMemberEmail('');
     } finally {
       setAddingMember(false);
     }
   };
+
+  const handleLinkMemberEmail = async (member: JointAccountMemberRecord, email: string) => {
+    setLinkingMemberId(member.id);
+    try {
+      await onLinkMemberEmail(member, email);
+    } finally {
+      setLinkingMemberId(null);
+    }
+  };
+
+  const handleReimburse = async (member: JointAccountMemberSummary) => {
+    setReimbursingKey(member.key);
+    try {
+      await onReimburseMember(member);
+    } finally {
+      setReimbursingKey(null);
+    }
+  };
+
+  const membersOwing = summary.memberSummaries.filter((m) => m.owedBalance > 0.005);
+  const membersExtraInPeriod = summary.memberSummaries.filter((m) =>
+    periodMonth === 'all' ? m.extraPaidTotal > 0.005 : m.extraPaidMonth > 0.005
+  );
 
   return (
     <div className="space-y-6">
@@ -198,6 +230,28 @@ export function JointAccountDetail({
         </div>
       </div>
 
+      {/* Period selector bar (controls KPIs, member contributions, categories & ledger) */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <select
+            aria-label="Joint account period"
+            value={periodMonth}
+            onChange={(e) => onChangePeriodMonth(e.target.value)}
+            className="px-3 py-2 text-sm font-medium bg-white border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
+          >
+            <option value="all">All months</option>
+            {monthOptions.map((m) => (
+              <option key={m} value={m}>
+                {formatMonthLabel(m)}
+              </option>
+            ))}
+          </select>
+          <span className="text-xs text-slate-500 hidden sm:inline">
+            Joint pool ledger · Separate from personal spending &amp; budgets
+          </span>
+        </div>
+      </div>
+
       {/* 4-column KPI strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -237,7 +291,9 @@ export function JointAccountDetail({
             {formatCurrency(summary.monthExpenses, currency)}
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
-            All-time {formatCurrency(summary.totalExpenses, currency)}
+            {summary.extraExpensesMonth > 0
+              ? `${formatCurrency(summary.poolExpensesMonth, currency)} pool · ${formatCurrency(summary.extraExpensesMonth, currency)} extra`
+              : `All-time ${formatCurrency(summary.totalExpenses, currency)}`}
           </p>
         </div>
 
@@ -252,11 +308,31 @@ export function JointAccountDetail({
           >
             {formatSignedCurrency(summary.monthNet, currency)}
           </p>
-          <p className="text-xs text-slate-500 mt-1.5">
-            {summary.monthWithdrawals > 0
-              ? `Withdrawals ${formatCurrency(summary.monthWithdrawals, currency)}`
-              : 'Deposits minus spending'}
-          </p>
+          {membersExtraInPeriod.length > 0 ? (
+            <p className="text-xs text-amber-800 font-medium mt-1.5">
+              Extra paid:{' '}
+              {membersExtraInPeriod
+                .map((m) => {
+                  const extra = periodMonth === 'all' ? m.extraPaidTotal : m.extraPaidMonth;
+                  const shortName = m.name.split(' ')[0];
+                  return `${shortName} +${formatCurrency(extra, currency)}`;
+                })
+                .join(' · ')}
+            </p>
+          ) : membersOwing.length > 0 ? (
+            <p className="text-xs text-amber-800 font-medium mt-1.5">
+              Owed:{' '}
+              {membersOwing
+                .map((m) => `${m.name.split(' ')[0]} ${formatCurrency(m.owedBalance, currency)}`)
+                .join(' · ')}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-500 mt-1.5">
+              {summary.monthWithdrawals > 0
+                ? `Deposits − Pool − ${formatCurrency(summary.monthWithdrawals, currency)} withdrawn`
+                : 'Deposits − Pool spending'}
+            </p>
+          )}
         </div>
       </div>
 
@@ -274,7 +350,7 @@ export function JointAccountDetail({
         currency={currency}
         expenseLabel="Spending"
         incomeLabel="Deposits"
-        defaultPeriod="this_year"
+        defaultPeriod="this_month"
         contextLabel={account.name}
       />
 
@@ -286,7 +362,8 @@ export function JointAccountDetail({
                 Member contributions
               </h3>
               <p className="text-xs text-slate-500 mt-0.5">
-                Who deposited salary funds and who logged spending
+                Deposits &amp; spending in{' '}
+                {periodMonth === 'all' ? 'all time' : formatMonthLabel(periodMonth)}
               </p>
             </div>
             <span className="text-xs text-slate-500">{members.length} / 12</span>
@@ -303,6 +380,13 @@ export function JointAccountDetail({
               const canRemove =
                 Boolean(memRecord) && !m.isSelf && m.email.toLowerCase() !== creatorEmail;
 
+              const emailInName = !m.email && isEmailLike(m.name) ? m.name.trim().toLowerCase() : '';
+              const isAllTime = periodMonth === 'all';
+              const shownDeposit = isAllTime ? m.depositsTotal : m.depositsMonth;
+              const shownSpent = isAllTime ? m.spentTotal : m.spentMonth;
+              const shownWithdrawals = isAllTime ? m.withdrawalsTotal : m.withdrawalsMonth;
+              const shownSharePct = isAllTime ? m.contributionSharePct : m.contributionShareMonthPct;
+
               return (
                 <div key={m.key} className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
@@ -311,20 +395,65 @@ export function JointAccountDetail({
                         {m.name} {m.isSelf && <span className="text-xs text-slate-500">(You)</span>}
                       </p>
                       <p className="text-xs text-slate-500 truncate">
-                        {m.email || 'No email'}
+                        {m.email ? (
+                          m.email
+                        ) : (
+                          <span className="text-amber-700 font-medium">
+                            No email — not shared yet
+                          </span>
+                        )}
                         <span aria-hidden="true"> · </span>
-                        <span>Spent {formatCurrency(m.spentMonth, currency)}</span>
+                        <span>
+                          Extra {formatCurrency(shownSpent, currency)}
+                        </span>
+                        {shownWithdrawals > 0 && (
+                          <>
+                            <span aria-hidden="true"> · </span>
+                            <span>Withdrew {formatCurrency(shownWithdrawals, currency)}</span>
+                          </>
+                        )}
                       </p>
+                      {m.owedBalance > 0.005 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-2">
+                          <span className="text-xs font-medium text-amber-800">
+                            Owed {formatCurrency(m.owedBalance, currency)} from pool
+                            {m.isSelf ? ' · cut from your cash flow' : ''}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={reimbursingKey === m.key}
+                            onClick={() => void handleReimburse(m)}
+                            className="px-2 py-0.5 text-[11px] font-medium text-[#0D6E5C] bg-[#ECF5F3] hover:bg-[#dceee9] disabled:opacity-50 rounded transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {reimbursingKey === m.key ? 'Saving...' : 'Reimburse'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       <div className="text-right">
                         <p className="font-mono text-sm font-semibold font-tabular text-[#0D6E5C]">
-                          +{formatCurrency(m.depositsTotal, currency)}
+                          +{formatCurrency(shownDeposit, currency)}
                         </p>
                         <p className="text-xs font-mono font-tabular text-slate-500">
-                          {m.contributionSharePct.toFixed(0)}% share
+                          {shownSharePct.toFixed(0)}% share
+                          {!isAllTime && m.depositsTotal !== m.depositsMonth && (
+                            <span className="text-slate-400">
+                              {' '}· All-time +{formatCurrency(m.depositsTotal, currency)}
+                            </span>
+                          )}
                         </p>
                       </div>
+                      {emailInName && memRecord && (
+                        <button
+                          type="button"
+                          disabled={linkingMemberId === memRecord.id}
+                          onClick={() => void handleLinkMemberEmail(memRecord, emailInName)}
+                          className="px-2.5 py-1 text-xs font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] disabled:opacity-50 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                        >
+                          {linkingMemberId === memRecord.id ? 'Sharing...' : 'Share'}
+                        </button>
+                      )}
                       {canRemove && memRecord && (
                         <button
                           type="button"
@@ -340,7 +469,7 @@ export function JointAccountDetail({
                   <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
                     <div
                       className="h-full bg-[#0D6E5C] rounded-full"
-                      style={{ width: `${Math.min(100, m.contributionSharePct)}%` }}
+                      style={{ width: `${Math.min(100, shownSharePct)}%` }}
                     />
                   </div>
                 </div>
@@ -350,32 +479,55 @@ export function JointAccountDetail({
 
           <form
             onSubmit={handleAddMemberSubmit}
-            className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-2"
+            className="pt-4 border-t border-slate-100 space-y-2.5"
           >
-            <input
-              type="text"
-              maxLength={80}
-              placeholder="Member name"
-              value={newMemberName}
-              onChange={(e) => setNewMemberName(e.target.value)}
-              className="sm:col-span-4 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
-            />
-            <input
-              type="email"
-              maxLength={160}
-              placeholder="partner@gmail.com"
-              value={newMemberEmail}
-              onChange={(e) => setNewMemberEmail(e.target.value)}
-              className="sm:col-span-5 px-3 py-2 text-xs border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
-            />
-            <button
-              type="submit"
-              disabled={addingMember || !newMemberName.trim()}
-              className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
-            >
-              <UserPlus className="w-3.5 h-3.5" />
-              <span>Invite</span>
-            </button>
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
+              <div className="sm:col-span-4">
+                <label
+                  htmlFor="joint-invite-name"
+                  className="block text-[11px] font-medium text-slate-600 mb-1"
+                >
+                  Member name
+                </label>
+                <input
+                  id="joint-invite-name"
+                  type="text"
+                  maxLength={80}
+                  placeholder="e.g., Saptarshi"
+                  value={newMemberName}
+                  onChange={(e) => setNewMemberName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
+                />
+              </div>
+              <div className="sm:col-span-5">
+                <label
+                  htmlFor="joint-invite-email"
+                  className="block text-[11px] font-medium text-slate-600 mb-1"
+                >
+                  Partner Google email
+                </label>
+                <input
+                  id="joint-invite-email"
+                  type="email"
+                  maxLength={160}
+                  placeholder="partner@gmail.com"
+                  value={newMemberEmail}
+                  onChange={(e) => setNewMemberEmail(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={addingMember || (!newMemberName.trim() && !newMemberEmail.trim())}
+                className="sm:col-span-3 inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+              >
+                <UserPlus className="w-3.5 h-3.5" />
+                <span>Invite</span>
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Enter your partner&apos;s Google email so this joint account appears live when they sign in.
+            </p>
           </form>
         </section>
 
@@ -467,20 +619,6 @@ export function JointAccountDetail({
             </div>
 
             <select
-              aria-label="Filter by month"
-              value={periodMonth}
-              onChange={(e) => onChangePeriodMonth(e.target.value)}
-              className="px-3 py-2 text-sm bg-white border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
-            >
-              <option value="all">All months</option>
-              {monthOptions.map((m) => (
-                <option key={m} value={m}>
-                  {formatMonthLabel(m)}
-                </option>
-              ))}
-            </select>
-
-            <select
               aria-label="Filter by category"
               value={categoryFilter}
               onChange={(e) => setCategoryFilter(e.target.value)}
@@ -561,9 +699,16 @@ export function JointAccountDetail({
                 <tbody className="divide-y divide-slate-100 text-sm">
                   {filteredEntries.map((entry) => {
                     const isDeposit = entry.type === 'deposit';
+                    const fromPool = isJointPoolExpense(entry);
                     const isSelf =
+                      !fromPool &&
                       Boolean(userEmailLower) &&
                       entry.memberEmail.toLowerCase() === userEmailLower;
+                    const payerLabel = fromPool
+                      ? 'Jointly paid'
+                      : isSelf
+                        ? `${entry.memberName} (You)`
+                        : entry.memberName;
                     return (
                       <tr key={entry.id} className="hover:bg-slate-50/60 transition-colors">
                         <td className="py-3 px-5">
@@ -572,8 +717,12 @@ export function JointAccountDetail({
                             {isDeposit
                               ? 'Deposit'
                               : entry.type === 'withdrawal'
-                                ? 'Withdrawal'
-                                : 'Spending'}
+                                ? entry.category === 'Reimbursement'
+                                  ? 'Reimbursement'
+                                  : 'Withdrawal'
+                                : fromPool
+                                  ? 'Jointly paid'
+                                  : `Extra · ${payerLabel}`}
                             <span aria-hidden="true"> · </span>
                             <span>{entry.category}</span>
                             {entry.notes && (
@@ -585,7 +734,11 @@ export function JointAccountDetail({
                           </p>
                         </td>
                         <td className="py-3 px-4 hidden md:table-cell text-slate-600 whitespace-nowrap">
-                          {isSelf ? `${entry.memberName} (You)` : entry.memberName}
+                          {entry.type === 'expense' && !fromPool ? (
+                            <span className="text-amber-800 font-medium">{payerLabel} (extra)</span>
+                          ) : (
+                            payerLabel
+                          )}
                         </td>
                         <td className="py-3 px-4 text-xs font-mono text-slate-500 whitespace-nowrap">
                           {formatDisplayDate(entry.date)}

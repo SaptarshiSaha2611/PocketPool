@@ -23,8 +23,13 @@ import type {
   JointAccountMemberRecord,
   JointEntryCategory,
 } from '../../types';
-import { clampText, makeSafeId, roundMoney } from '../validation';
-import { normalizeEmail } from './helpers';
+import { clampText, JOINT_POOL_MEMBER_ID, makeSafeId, roundMoney } from '../validation';
+import {
+  deriveDisplayNameFromEmail,
+  isEmailLike,
+  normalizeEmail,
+  normalizeInviteMemberInput,
+} from './helpers';
 
 export interface JointAccountEntryInput {
   accountId: string;
@@ -55,11 +60,11 @@ export async function createJointAccountWithMembers(
   const creatorName = clampText(user.displayName || creatorEmail.split('@')[0] || 'You', MAX_NAME_LENGTH);
   const path = `jointAccounts/${accountId}`;
 
+  const normalizedMembers = input.members.map((m) => normalizeInviteMemberInput(m.name, m.email));
   const memberEmailsSet = new Set<string>([creatorEmail]);
-  for (const m of input.members) {
-    const cleanEmail = normalizeEmail(m.email);
-    if (cleanEmail && cleanEmail.includes('@')) {
-      memberEmailsSet.add(cleanEmail);
+  for (const m of normalizedMembers) {
+    if (m.email && isEmailLike(m.email)) {
+      memberEmailsSet.add(m.email);
     }
   }
   const memberEmails = Array.from(memberEmailsSet).slice(0, MAX_MEMBER_EMAILS);
@@ -89,15 +94,13 @@ export async function createJointAccountWithMembers(
       updatedAt: serverTimestamp(),
     });
 
-    for (const m of input.members) {
-      const cleanName = clampText(m.name, MAX_NAME_LENGTH);
-      const cleanEmail = normalizeEmail(m.email);
-      if (!cleanName || cleanEmail === creatorEmail) continue;
+    for (const m of normalizedMembers) {
+      if (!m.name || m.email === creatorEmail) continue;
       const mId = makeSafeId('jmem');
       batch.set(doc(db, 'jointAccounts', accountId, 'members', mId), {
         accountId,
-        name: cleanName,
-        email: cleanEmail,
+        name: m.name,
+        email: m.email,
         uid: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -161,13 +164,16 @@ export async function addJointAccountMember(
   name: string,
   email: string,
   currentMemberEmails: string[]
-): Promise<string> {
+): Promise<{ memberId: string; name: string; email: string }> {
   const memberId = makeSafeId('jmem');
-  const cleanEmail = normalizeEmail(email);
+  const normalized = normalizeInviteMemberInput(name, email);
+  const cleanEmail = normalized.email;
+  const cleanName = normalized.name || 'Member';
+  const existingEmailsLower = new Set(currentMemberEmails.map((e) => normalizeEmail(e)));
   const path = `jointAccounts/${accountId}/members/${memberId}`;
   try {
-    if (cleanEmail && cleanEmail.includes('@') && !currentMemberEmails.includes(cleanEmail)) {
-      if (currentMemberEmails.length >= MAX_MEMBER_EMAILS) {
+    if (cleanEmail && isEmailLike(cleanEmail) && !existingEmailsLower.has(cleanEmail)) {
+      if (existingEmailsLower.size >= MAX_MEMBER_EMAILS) {
         throw new Error(`A joint account can include at most ${MAX_MEMBER_EMAILS} invited email addresses.`);
       }
       await updateDoc(doc(db, 'jointAccounts', accountId), {
@@ -178,15 +184,53 @@ export async function addJointAccountMember(
 
     await setDoc(doc(db, 'jointAccounts', accountId, 'members', memberId), {
       accountId,
-      name: clampText(name, MAX_NAME_LENGTH) || 'Member',
+      name: cleanName,
       email: cleanEmail,
       uid: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    return memberId;
+    return { memberId, name: cleanName, email: cleanEmail };
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function linkJointAccountMemberEmail(
+  accountId: string,
+  member: JointAccountMemberRecord,
+  email: string,
+  currentMemberEmails: string[]
+): Promise<string> {
+  const cleanEmail = normalizeEmail(email);
+  if (!isEmailLike(cleanEmail)) {
+    throw new Error('Please enter a valid email address to share this joint account.');
+  }
+  const existingEmailsLower = new Set(currentMemberEmails.map((e) => normalizeEmail(e)));
+  const path = `jointAccounts/${accountId}/members/${member.id}`;
+  try {
+    if (!existingEmailsLower.has(cleanEmail)) {
+      if (existingEmailsLower.size >= MAX_MEMBER_EMAILS) {
+        throw new Error(`A joint account can include at most ${MAX_MEMBER_EMAILS} invited email addresses.`);
+      }
+      await updateDoc(doc(db, 'jointAccounts', accountId), {
+        memberEmails: arrayUnion(cleanEmail),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const updatedName = isEmailLike(member.name)
+      ? deriveDisplayNameFromEmail(cleanEmail)
+      : clampText(member.name, MAX_NAME_LENGTH) || deriveDisplayNameFromEmail(cleanEmail);
+
+    await updateDoc(doc(db, 'jointAccounts', accountId, 'members', member.id), {
+      name: updatedName,
+      email: cleanEmail,
+      updatedAt: serverTimestamp(),
+    });
+    return cleanEmail;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
   }
 }
 
@@ -252,7 +296,10 @@ export async function createJointAccountEntry(
       notes: clampText(input.notes, MAX_NOTES_LENGTH),
       memberId: input.memberId || user.uid,
       memberName: clampText(input.memberName, MAX_NAME_LENGTH) || 'Member',
-      memberEmail: normalizeEmail(input.memberEmail || creatorEmail),
+      memberEmail:
+        input.memberId === JOINT_POOL_MEMBER_ID
+          ? ''
+          : normalizeEmail(input.memberEmail || creatorEmail),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });

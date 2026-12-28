@@ -4,9 +4,24 @@ import {
   computeBudgetStatuses,
   computeCashFlow,
   computeCategoryBreakdown,
+  computeFriendBalances,
+  computeJointAccountSummary,
   computeSimplifiedTransfers,
+  projectJointEntriesForUser,
 } from '../src/lib/accounting.ts';
-import type { BudgetRecord, GroupMemberBalance, TransactionRecord } from '../src/types.ts';
+import type {
+  BudgetRecord,
+  GroupMemberBalance,
+  JointAccountEntryRecord,
+  JointAccountMemberRecord,
+  JointAccountRecord,
+  TransactionRecord,
+} from '../src/types.ts';
+import {
+  JOINT_POOL_MEMBER_ID,
+  JOINT_POOL_MEMBER_NAME,
+  JOINT_REIMBURSEMENT_CATEGORY,
+} from '../src/lib/validation.ts';
 
 function tx(overrides: Partial<TransactionRecord>): TransactionRecord {
   return {
@@ -102,4 +117,278 @@ test('computeSimplifiedTransfers minimizes transfers between debtors and credito
   assert.equal(transfers.length, 2);
   const totalTransferred = transfers.reduce((s, t) => s + t.amount, 0);
   assert.equal(totalTransferred, 60);
+});
+
+test('computeJointAccountSummary reconciles balance, parent categories, and period member stats', () => {
+  const account: JointAccountRecord = {
+    id: 'ja_1',
+    createdByUid: 'u1',
+    name: 'Family Pool',
+    institution: 'HDFC',
+    description: '',
+    openingBalance: 1000,
+    memberEmails: ['a@example.com', 'b@example.com'],
+  };
+  const members: JointAccountMemberRecord[] = [
+    { id: 'm1', accountId: 'ja_1', name: 'Alice', email: 'a@example.com', uid: 'u1' },
+    { id: 'm2', accountId: 'ja_1', name: 'Bob', email: 'b@example.com', uid: 'u2' },
+  ];
+  const entries: JointAccountEntryRecord[] = [
+    // Prior month
+    {
+      id: 'e0',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u1',
+      createdByEmail: 'a@example.com',
+      type: 'deposit',
+      title: 'April deposit',
+      amount: 500,
+      category: 'Salary',
+      date: '2026-04-01',
+      notes: '',
+      memberId: 'u1',
+      memberName: 'Alice',
+      memberEmail: 'a@example.com',
+    },
+    // Current month (2026-05)
+    {
+      id: 'e1',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u1',
+      createdByEmail: 'a@example.com',
+      type: 'deposit',
+      title: 'May salary',
+      amount: 300,
+      category: 'Salary',
+      date: '2026-05-01',
+      notes: '',
+      memberId: 'u1',
+      memberName: 'Alice',
+      memberEmail: 'a@example.com',
+    },
+    {
+      id: 'e2',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u2',
+      createdByEmail: 'b@example.com',
+      type: 'deposit',
+      title: 'May contribution',
+      amount: 100,
+      category: 'Salary',
+      date: '2026-05-02',
+      notes: '',
+      memberId: 'u2',
+      memberName: 'Bob',
+      memberEmail: 'b@example.com',
+    },
+    {
+      id: 'e3',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u1',
+      createdByEmail: 'a@example.com',
+      type: 'expense',
+      title: 'Dinner',
+      amount: 120,
+      category: 'Dining',
+      date: '2026-05-05',
+      notes: '',
+      memberId: JOINT_POOL_MEMBER_ID,
+      memberName: JOINT_POOL_MEMBER_NAME,
+      memberEmail: '',
+    },
+    {
+      id: 'e4',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u1',
+      createdByEmail: 'a@example.com',
+      type: 'expense',
+      title: 'Coffee',
+      amount: 80,
+      category: 'Dining:Coffee' as JointAccountEntryRecord['category'],
+      date: '2026-05-06',
+      notes: '',
+      memberId: JOINT_POOL_MEMBER_ID,
+      memberName: JOINT_POOL_MEMBER_NAME,
+      memberEmail: '',
+    },
+    {
+      id: 'e5',
+      accountId: 'ja_1',
+      accountName: 'Family Pool',
+      createdByUid: 'u2',
+      createdByEmail: 'b@example.com',
+      type: 'withdrawal',
+      title: 'Cash out',
+      amount: 50,
+      category: 'Transfer',
+      date: '2026-05-08',
+      notes: '',
+      memberId: 'u2',
+      memberName: 'Bob',
+      memberEmail: 'b@example.com',
+    },
+  ];
+
+  const summary = computeJointAccountSummary(account, members, entries, '2026-05', 'a@example.com');
+  assert.equal(summary.totalDeposits, 900);
+  assert.equal(summary.totalExpenses, 200);
+  assert.equal(summary.poolExpensesTotal, 200);
+  assert.equal(summary.extraExpensesTotal, 0);
+  assert.equal(summary.totalWithdrawals, 50);
+  assert.equal(summary.currentBalance, 1650); // 1000 + 900 - 200 - 50
+  assert.equal(summary.monthDeposits, 400);
+  assert.equal(summary.monthExpenses, 200);
+  assert.equal(summary.monthWithdrawals, 50);
+  assert.equal(summary.monthNet, 150); // 400 - 200 - 50
+
+  // No synthetic "Jointly paid" row in member summaries
+  assert.equal(summary.memberSummaries.length, 2);
+
+  // Subcategories roll up to parent identically to personal breakdown
+  assert.equal(summary.categoryBreakdown.length, 1);
+  assert.equal(summary.categoryBreakdown[0].category, 'Dining');
+  assert.equal(summary.categoryBreakdown[0].amount, 200);
+  assert.equal(summary.categoryBreakdown[0].sharePct, 100);
+
+  // Member monthly shares sum to 100% and stay distinct from all-time totals
+  const alice = summary.memberSummaries.find((m) => m.email === 'a@example.com')!;
+  const bob = summary.memberSummaries.find((m) => m.email === 'b@example.com')!;
+  assert.equal(alice.depositsTotal, 800);
+  assert.equal(alice.depositsMonth, 300);
+  assert.equal(alice.contributionShareMonthPct, 75);
+  assert.equal(bob.depositsMonth, 100);
+  assert.equal(bob.contributionShareMonthPct, 25);
+  assert.equal(bob.withdrawalsMonth, 50);
+});
+
+test('Jointly paid pool expenses vs extra member out-of-pocket spending and reimbursements', () => {
+  const account: JointAccountRecord = {
+    id: 'ja_2',
+    createdByUid: 'u1',
+    name: 'Household',
+    institution: 'UCO',
+    description: '',
+    openingBalance: 0,
+    memberEmails: ['saptarshi@example.com', 'subhalakshmi@example.com'],
+  };
+  const members: JointAccountMemberRecord[] = [
+    { id: 'm1', accountId: 'ja_2', name: 'Saptarshi', email: 'saptarshi@example.com', uid: 'u1' },
+    { id: 'm2', accountId: 'ja_2', name: 'Subhalakshmi', email: 'subhalakshmi@example.com', uid: 'u2' },
+  ];
+  const entries: JointAccountEntryRecord[] = [
+    {
+      id: 'd1', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1', createdByEmail: 'saptarshi@example.com',
+      type: 'deposit', title: 'Dec pool', amount: 12500, category: 'Salary', date: '2026-12-01', notes: '',
+      memberId: 'u1', memberName: 'Saptarshi', memberEmail: 'saptarshi@example.com',
+    },
+    {
+      id: 'd2', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u2', createdByEmail: 'subhalakshmi@example.com',
+      type: 'deposit', title: 'Dec pool', amount: 12500, category: 'Salary', date: '2026-12-01', notes: '',
+      memberId: 'u2', memberName: 'Subhalakshmi', memberEmail: 'subhalakshmi@example.com',
+    },
+    {
+      id: 'p1', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1', createdByEmail: 'saptarshi@example.com',
+      type: 'expense', title: 'Monthly bills', amount: 25000, category: 'Housing', date: '2026-12-10', notes: '',
+      memberId: JOINT_POOL_MEMBER_ID, memberName: JOINT_POOL_MEMBER_NAME, memberEmail: '',
+    },
+    {
+      id: 'x1', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1', createdByEmail: 'saptarshi@example.com',
+      type: 'expense', title: 'Extra groceries', amount: 1000, category: 'Groceries', date: '2026-12-26', notes: '',
+      memberId: 'u1', memberName: 'Saptarshi', memberEmail: 'saptarshi@example.com',
+    },
+    {
+      id: 'x2', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u2', createdByEmail: 'subhalakshmi@example.com',
+      type: 'expense', title: 'Extra pharmacy', amount: 500, category: 'Health', date: '2026-12-27', notes: '',
+      memberId: 'u2', memberName: 'Subhalakshmi', memberEmail: 'subhalakshmi@example.com',
+    },
+  ];
+
+  const dec = computeJointAccountSummary(account, members, entries, '2026-12', 'saptarshi@example.com');
+  assert.equal(dec.currentBalance, 0); // real pool balance is 0, NOT -1500
+  assert.equal(dec.monthExpenses, 26500);
+  assert.equal(dec.poolExpensesMonth, 25000);
+  assert.equal(dec.extraExpensesMonth, 1500);
+  assert.equal(dec.monthNet, 0); // 25000 - 25000
+  assert.equal(dec.totalOwedToMembers, 1500);
+  assert.equal(dec.memberSummaries.find((m) => m.name === 'Saptarshi')!.owedBalance, 1000);
+  assert.equal(dec.memberSummaries.find((m) => m.name === 'Subhalakshmi')!.owedBalance, 500);
+
+  // Next month deposit + reimburse Saptarshi & Subhalakshmi
+  const withReimburse: JointAccountEntryRecord[] = [
+    ...entries,
+    {
+      id: 'd3', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1', createdByEmail: 'saptarshi@example.com',
+      type: 'deposit', title: 'Jan pool', amount: 12500, category: 'Salary', date: '2027-01-01', notes: '',
+      memberId: 'u1', memberName: 'Saptarshi', memberEmail: 'saptarshi@example.com',
+    },
+    {
+      id: 'd4', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u2', createdByEmail: 'subhalakshmi@example.com',
+      type: 'deposit', title: 'Jan pool', amount: 12500, category: 'Salary', date: '2027-01-01', notes: '',
+      memberId: 'u2', memberName: 'Subhalakshmi', memberEmail: 'subhalakshmi@example.com',
+    },
+    {
+      id: 'r1', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1', createdByEmail: 'saptarshi@example.com',
+      type: 'withdrawal', title: 'Reimbursement to Saptarshi', amount: 1000, category: JOINT_REIMBURSEMENT_CATEGORY,
+      date: '2027-01-02', notes: '', memberId: 'u1', memberName: 'Saptarshi', memberEmail: 'saptarshi@example.com',
+    },
+    {
+      id: 'r2', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u2', createdByEmail: 'subhalakshmi@example.com',
+      type: 'withdrawal', title: 'Reimbursement to Subhalakshmi', amount: 500, category: JOINT_REIMBURSEMENT_CATEGORY,
+      date: '2027-01-02', notes: '', memberId: 'u2', memberName: 'Subhalakshmi', memberEmail: 'subhalakshmi@example.com',
+    },
+  ];
+  const jan = computeJointAccountSummary(account, members, withReimburse, '2027-01', 'saptarshi@example.com');
+  assert.equal(jan.currentBalance, 23500); // 25000 - 1000 - 500
+  assert.equal(jan.totalOwedToMembers, 0);
+  assert.equal(jan.memberSummaries.find((m) => m.name === 'Saptarshi')!.owedBalance, 0);
+  assert.equal(jan.memberSummaries.find((m) => m.name === 'Subhalakshmi')!.owedBalance, 0);
+
+  // Verify Saptarshi's personal cash flow reflects extra ₹1,000 out in Dec and ₹1,000 back in Jan
+  const saptarshiProjected = projectJointEntriesForUser(
+    { ja_2: withReimburse },
+    'saptarshi@example.com',
+    'u1'
+  );
+  assert.equal(saptarshiProjected.length, 2); // only Saptarshi's extra expense + reimbursement
+
+  const saptarshiLedger: TransactionRecord[] = [
+    tx({ id: 'inc_dec', ownerId: 'u1', type: 'income', category: 'Salary', amount: 50000, date: '2026-12-01' }),
+    tx({ id: 'pers_dec', ownerId: 'u1', type: 'expense', category: 'Dining', amount: 2000, personalShare: 2000, date: '2026-12-05' }),
+    ...saptarshiProjected,
+  ];
+  const decCf = computeCashFlow(saptarshiLedger, '2026-12');
+  assert.equal(decCf.personalSpending, 2000); // joint extra does NOT inflate personal spending
+  assert.equal(decCf.cashOut, 3000); // 2000 personal + 1000 extra paid in joint
+  assert.equal(decCf.jointExtraPaid, 1000);
+  assert.equal(decCf.netCashFlow, 47000); // 50000 - 3000
+
+  const janCf = computeCashFlow(saptarshiLedger, '2027-01');
+  assert.equal(janCf.incomeTotal, 0); // reimbursement does NOT inflate salary income
+  assert.equal(janCf.jointReimbursed, 1000);
+  assert.equal(janCf.netCashFlow, 1000); // ₹1,000 restored to Saptarshi
+
+  // Joint account does NOT appear as a personal friend balance
+  assert.equal(computeFriendBalances(saptarshiLedger, [], [], {}).length, 0);
+
+  // Even a legacy pool-paid expense carrying creator email is NOT deducted from Saptarshi
+  const withLegacyPoolEmail = projectJointEntriesForUser(
+    {
+      ja_2: [
+        {
+          id: 'legacy_pool', accountId: 'ja_2', accountName: 'Household', createdByUid: 'u1',
+          createdByEmail: 'saptarshi@example.com', type: 'expense', title: 'Rent', amount: 15000,
+          category: 'Housing', date: '2026-12-03', notes: '', memberId: JOINT_POOL_MEMBER_ID,
+          memberName: JOINT_POOL_MEMBER_NAME, memberEmail: 'saptarshi@example.com',
+        },
+      ],
+    },
+    'saptarshi@example.com',
+    'u1'
+  );
+  assert.equal(withLegacyPoolEmail.length, 0);
 });

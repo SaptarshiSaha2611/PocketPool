@@ -1,10 +1,13 @@
 import {
+  CreditCard,
   Landmark,
   LayoutDashboard,
   ListOrdered,
   LogOut,
   PieChart,
+  PiggyBank,
   Repeat,
+  Tags,
   UserRoundCheck,
   Users,
   X,
@@ -12,6 +15,7 @@ import {
 import type { User } from 'firebase/auth';
 import type { AppView, CurrencyCode } from '../types';
 import { CURRENCIES } from '../lib/validation';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface SidebarProps {
   activeView: AppView;
@@ -29,6 +33,9 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'transactions', label: 'Transactions', icon: ListOrdered },
   { id: 'budgets', label: 'Budgets', icon: PieChart },
+  { id: 'cards', label: 'Credit Cards', icon: CreditCard },
+  { id: 'rds', label: 'RDs', icon: PiggyBank },
+  { id: 'categories', label: 'Categories', icon: Tags },
   { id: 'recurring', label: 'Recurring', icon: Repeat },
   { id: 'groups', label: 'Groups', icon: Users },
   { id: 'joint', label: 'Joint Accounts', icon: Landmark },
@@ -106,7 +113,8 @@ export function Sidebar({
         })}
       </nav>
 
-      <div className="p-4 border-t border-slate-100 space-y-4">
+      <div className="p-4 border-t border-slate-100 space-y-3.5">
+        <PWAInstallButton />
         <div>
           <label htmlFor="currency-select" className="block text-xs text-slate-500 mb-1.5">
             Currency

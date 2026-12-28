@@ -5,8 +5,10 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  writeBatch,
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
+import type { StatementImportEntry } from '../../data/iciciStatementDec2026';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import {
   MAX_AMOUNT,
@@ -19,6 +21,7 @@ import {
 } from '../constants';
 import type {
   CurrencyCode,
+  PaymentMode,
   SettlementDirection,
   SplitEntry,
   SplitMethod,
@@ -47,18 +50,28 @@ export interface TransactionInput {
   settlementCounterpartyName: string;
   settlementCounterpartyEmail?: string;
   settlementDirection: SettlementDirection;
+  paymentMode?: PaymentMode;
+  creditCardId?: string;
+  creditCardName?: string;
 }
 
 export async function ensureUserProfile(user: User): Promise<void> {
-  const path = `users/${user.uid}`;
-  try {
-    const ref = doc(db, 'users', user.uid);
-    const snap = await getDoc(ref);
-    const displayName = clampText(user.displayName || user.email?.split('@')[0] || 'User', MAX_NAME_LENGTH);
-    const email = clampText(user.email || `${user.uid}@local`, MAX_EMAIL_LENGTH);
-    const photoURL = clampText(user.photoURL || '', MAX_PHOTO_URL_LENGTH);
+  const profilePath = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  const displayName =
+    clampText(user.displayName || user.email?.split('@')[0] || 'User', MAX_NAME_LENGTH) || 'User';
+  const email = clampText(user.email || `${user.uid}@local`, MAX_EMAIL_LENGTH);
+  const photoURL = clampText(user.photoURL || '', MAX_PHOTO_URL_LENGTH);
 
-    if (!snap.exists()) {
+  let snap;
+  try {
+    snap = await getDoc(ref);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, profilePath);
+  }
+
+  if (!snap.exists()) {
+    try {
       await setDoc(ref, {
         uid: user.uid,
         displayName,
@@ -67,34 +80,58 @@ export async function ensureUserProfile(user: User): Promise<void> {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-    } else {
-      const existing = snap.data();
-      if (
-        existing.displayName !== displayName ||
-        existing.email !== email ||
-        existing.photoURL !== photoURL
-      ) {
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, profilePath);
+    }
+  } else {
+    const existing = snap.data();
+    const expectedKeys = new Set(['uid', 'displayName', 'email', 'photoURL', 'createdAt', 'updatedAt']);
+    const existingKeys = Object.keys(existing);
+    const hasCanonicalSchema =
+      existing.uid === user.uid &&
+      existing.createdAt != null &&
+      existingKeys.length === expectedKeys.size &&
+      existingKeys.every((k) => expectedKeys.has(k));
+
+    if (
+      hasCanonicalSchema &&
+      ((existing.displayName ?? '') !== displayName ||
+        (existing.email ?? '') !== email ||
+        (existing.photoURL ?? '') !== photoURL)
+    ) {
+      try {
         await updateDoc(ref, {
           displayName,
           email,
           photoURL,
           updatedAt: serverTimestamp(),
         });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, profilePath);
       }
     }
+  }
 
-    const prefRef = doc(db, 'users', user.uid, 'settings', 'preferences');
-    const prefSnap = await getDoc(prefRef);
-    if (!prefSnap.exists()) {
+  const prefPath = `users/${user.uid}/settings/preferences`;
+  const prefRef = doc(db, 'users', user.uid, 'settings', 'preferences');
+  let prefSnap;
+  try {
+    prefSnap = await getDoc(prefRef);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, prefPath);
+  }
+
+  if (!prefSnap.exists()) {
+    try {
       await setDoc(prefRef, {
         ownerId: user.uid,
         currency: 'USD',
         monthlyIncomeGoal: 6000,
         updatedAt: serverTimestamp(),
       });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, prefPath);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
@@ -157,6 +194,15 @@ export function buildTransactionPayload(userId: string, input: TransactionInput,
     settlementCounterpartyId: input.settlementCounterpartyId || '',
     settlementCounterpartyName: clampText(input.settlementCounterpartyName, MAX_NAME_LENGTH),
     settlementDirection: input.settlementDirection,
+    paymentMode: input.type === 'expense' ? input.paymentMode || 'none' : 'none',
+    creditCardId:
+      input.type === 'expense' && input.paymentMode === 'credit_card'
+        ? input.creditCardId || ''
+        : '',
+    creditCardName:
+      input.type === 'expense' && input.paymentMode === 'credit_card'
+        ? clampText(input.creditCardName || '', MAX_NAME_LENGTH)
+        : '',
     updatedAt: serverTimestamp(),
   };
 
@@ -201,6 +247,93 @@ export async function deleteTransaction(userId: string, txId: string): Promise<v
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
+}
+
+export async function deleteTransactionsBatch(
+  userId: string,
+  txIds: string[],
+  onProgress?: (deleted: number, total: number) => void
+): Promise<number> {
+  const uniqueIds = Array.from(new Set(txIds.filter(Boolean)));
+  if (uniqueIds.length === 0) return 0;
+
+  const CHUNK_SIZE = 400;
+  let deleted = 0;
+
+  for (let i = 0; i < uniqueIds.length; i += CHUNK_SIZE) {
+    const chunk = uniqueIds.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const txId of chunk) {
+      batch.delete(doc(db, 'users', userId, 'transactions', txId));
+    }
+    try {
+      await batch.commit();
+      deleted += chunk.length;
+      onProgress?.(deleted, uniqueIds.length);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${userId}/transactions`);
+    }
+  }
+
+  return deleted;
+}
+
+export async function importStatementTransactions(
+  userId: string,
+  selfName: string,
+  entries: StatementImportEntry[],
+  existingIds: Set<string>,
+  onProgress?: (written: number, total: number) => void
+): Promise<{ imported: number; skipped: number }> {
+  const toImport = entries.filter((e) => !existingIds.has(e.id));
+  const skipped = entries.length - toImport.length;
+  if (toImport.length === 0) return { imported: 0, skipped };
+
+  const CHUNK_SIZE = 400;
+  let written = 0;
+
+  for (let i = 0; i < toImport.length; i += CHUNK_SIZE) {
+    const chunk = toImport.slice(i, i + CHUNK_SIZE);
+    const batch = writeBatch(db);
+    for (const entry of chunk) {
+      const ref = doc(db, 'users', userId, 'transactions', entry.id);
+      const payload = buildTransactionPayload(
+        userId,
+        {
+          type: entry.type,
+          title: entry.title,
+          amount: entry.amount,
+          personalShare: entry.type === 'expense' ? entry.amount : 0,
+          category: entry.category,
+          date: entry.date,
+          notes: entry.notes,
+          isShared: false,
+          groupId: '',
+          groupName: '',
+          paidByMemberId: 'self',
+          paidByMemberName: selfName,
+          paidByMemberEmail: '',
+          splitMethod: 'none',
+          splits: [],
+          settlementCounterpartyId: '',
+          settlementCounterpartyName: '',
+          settlementCounterpartyEmail: '',
+          settlementDirection: 'none',
+        },
+        true
+      );
+      batch.set(ref, payload);
+    }
+    try {
+      await batch.commit();
+      written += chunk.length;
+      onProgress?.(written, toImport.length);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${userId}/transactions`);
+    }
+  }
+
+  return { imported: written, skipped };
 }
 
 export async function createFriend(userId: string, name: string, email: string): Promise<string> {

@@ -50,6 +50,11 @@ interface JointAccountsViewProps {
     entryIds: string[]
   ) => Promise<void>;
   onAddMember: (accountId: string, name: string, email: string) => Promise<void>;
+  onLinkMemberEmail: (
+    account: JointAccountRecord,
+    member: JointAccountMemberRecord,
+    email: string
+  ) => Promise<void>;
   onRemoveMember: (account: JointAccountRecord, member: JointAccountMemberRecord) => Promise<void>;
   onSaveEntry: (
     input: JointAccountEntryInput,
@@ -77,6 +82,7 @@ export function JointAccountsView({
   onUpdateAccount,
   onDeleteAccount,
   onAddMember,
+  onLinkMemberEmail,
   onRemoveMember,
   onSaveEntry,
   onDeleteEntry,
@@ -217,10 +223,31 @@ export function JointAccountsView({
             setSelectedAccountId(null);
           }}
           onAddMember={(name, email) => onAddMember(selectedAccount.id, name, email)}
+          onLinkMemberEmail={(member, email) => onLinkMemberEmail(selectedAccount, member, email)}
           onRemoveMember={(member) => onRemoveMember(selectedAccount, member)}
           onOpenEntry={(type, existing) =>
             setEntryModalState({ open: true, type, editingEntry: existing ?? null })
           }
+          onReimburseMember={async (member) => {
+            const matchedOpt = memberOptions.find(
+              (o) =>
+                (member.email && o.email.toLowerCase() === member.email.toLowerCase()) ||
+                o.name.toLowerCase() === member.name.toLowerCase()
+            );
+            await onSaveEntry({
+              accountId: selectedAccount.id,
+              accountName: selectedAccount.name,
+              type: 'withdrawal',
+              title: `Reimbursement to ${member.name}`,
+              amount: member.owedBalance,
+              category: 'Reimbursement',
+              date: todayIsoDate(),
+              notes: 'Reimbursed out-of-pocket joint spending from pool',
+              memberId: matchedOpt?.memberId || member.key,
+              memberName: member.name,
+              memberEmail: member.email,
+            });
+          }}
           onDeleteEntry={(entryId) => onDeleteEntry(selectedAccount.id, entryId)}
         />
       </>

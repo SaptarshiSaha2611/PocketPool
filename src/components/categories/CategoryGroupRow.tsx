@@ -1,10 +1,11 @@
 import { Check, ChevronDown, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react';
-import type { CustomCategoryRecord } from '../../types';
+import type { CustomCategoryKind, CustomCategoryRecord } from '../../types';
 import { MAX_CATEGORY_LENGTH } from '../../lib/validation';
-import type { CategoryGroupNode } from './categoryTree';
+import { createVirtualBuiltInRecord, type CategoryGroupNode } from './categoryTree';
 
 interface CategoryGroupRowProps {
   node: CategoryGroupNode;
+  kind: CustomCategoryKind;
   value: string;
   isExpanded: boolean;
   isParentSelectable: boolean;
@@ -29,6 +30,7 @@ interface CategoryGroupRowProps {
 
 export function CategoryGroupRow({
   node,
+  kind,
   value,
   isExpanded,
   isParentSelectable,
@@ -52,9 +54,8 @@ export function CategoryGroupRow({
 }: CategoryGroupRowProps) {
   const key = node.parent.toLowerCase();
   const isSelectedParent = value.toLowerCase() === key;
-  const isEditingParent = Boolean(
-    node.customParentRecord && editingRecordId === node.customParentRecord.id
-  );
+  const parentRecord = node.customParentRecord ?? createVirtualBuiltInRecord(kind, node.parent);
+  const isEditingParent = editingRecordId === parentRecord.id;
 
   return (
     <div>
@@ -73,7 +74,7 @@ export function CategoryGroupRow({
           {node.parent[0]?.toUpperCase() || 'C'}
         </button>
 
-        {isEditingParent && node.customParentRecord ? (
+        {isEditingParent ? (
           <div className="flex-1 flex items-center gap-1.5 min-w-0">
             <input
               type="text"
@@ -83,7 +84,7 @@ export function CategoryGroupRow({
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   e.preventDefault();
-                  onSubmitRename(node.customParentRecord!);
+                  onSubmitRename(parentRecord);
                 }
               }}
               className="flex-1 min-w-0 px-2 py-1 text-sm border border-[#0D6E5C] rounded focus:outline-none"
@@ -92,7 +93,7 @@ export function CategoryGroupRow({
             <button
               type="button"
               disabled={busy}
-              onClick={() => onSubmitRename(node.customParentRecord!)}
+              onClick={() => onSubmitRename(parentRecord)}
               aria-label="Save category name"
               className="p-1 text-[#0D6E5C] hover:bg-[#ECF5F3] rounded cursor-pointer"
             >
@@ -134,28 +135,24 @@ export function CategoryGroupRow({
 
         {!isEditingParent && (
           <div className="flex items-center gap-0.5 shrink-0">
-            {node.customParentRecord && (
-              <>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onStartRename(node.customParentRecord!, node.parent)}
-                  aria-label={`Rename ${node.parent}`}
-                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
-                >
-                  <Pencil className="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => onDelete(node.customParentRecord!, fallbackCategory)}
-                  aria-label={`Delete ${node.parent}`}
-                  className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onStartRename(parentRecord, node.parent)}
+              aria-label={`Rename ${node.parent}`}
+              className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDelete(parentRecord, fallbackCategory)}
+              aria-label={`Delete ${node.parent}`}
+              className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
             <button
               type="button"
               onClick={() => onToggleExpand(key)}

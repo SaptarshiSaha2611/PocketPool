@@ -3,6 +3,7 @@ import type {
   ExpenseCategory,
   GroupCategory,
   IncomeCategory,
+  PaymentMode,
   SplitEntry,
   TransactionCategory,
 } from '../types';
@@ -46,6 +47,51 @@ export const CURRENCIES: Array<{ code: CurrencyCode; label: string; symbol: stri
   { code: 'AUD', label: 'Australian Dollar', symbol: 'A$' },
   { code: 'JPY', label: 'Japanese Yen', symbol: '¥' },
 ];
+
+export const PAYMENT_MODE_OPTIONS: Array<{ value: Exclude<PaymentMode, 'none'>; label: string }> = [
+  { value: 'cash', label: 'Cash' },
+  { value: 'upi', label: 'UPI' },
+  { value: 'credit_card', label: 'Credit Card' },
+];
+
+export function formatPaymentModeLabel(
+  mode?: PaymentMode,
+  creditCardName?: string
+): string {
+  if (mode === 'cash') return 'Cash';
+  if (mode === 'upi') return 'UPI';
+  if (mode === 'credit_card') {
+    const cleanCard = (creditCardName || '').trim();
+    return cleanCard ? `Credit Card · ${cleanCard}` : 'Credit Card';
+  }
+  return '';
+}
+
+export function validateCreditCardName(name: string): string | null {
+  const trimmed = name.trim();
+  if (!trimmed) return 'Please enter a credit card name.';
+  if (trimmed.length > MAX_NAME_LENGTH) {
+    return `Card name must be ${MAX_NAME_LENGTH} characters or fewer.`;
+  }
+  if (!CATEGORY_NAME_PATTERN.test(trimmed)) {
+    return 'Card name cannot contain < or > characters.';
+  }
+  return null;
+}
+
+export function validateStatementDay(value: string | number | undefined | null): {
+  day?: number;
+  error: string | null;
+} {
+  if (value === undefined || value === null || String(value).trim() === '') {
+    return { day: undefined, error: null };
+  }
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 1 || num > 31) {
+    return { day: undefined, error: 'Statement date must be a day between 1 and 31.' };
+  }
+  return { day: num, error: null };
+}
 
 export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'Housing',
@@ -96,8 +142,27 @@ export const JOINT_DEPOSIT_CATEGORIES: Array<import('../types').JointEntryCatego
   'Other',
 ];
 
+export const JOINT_POOL_MEMBER_ID = 'joint_pool';
+export const JOINT_POOL_MEMBER_NAME = 'Jointly paid';
+export const JOINT_REIMBURSEMENT_CATEGORY = 'Reimbursement' as const;
+
+export function isJointPoolExpense(entry: {
+  type: import('../types').JointAccountEntryType;
+  memberId?: string;
+  memberName?: string;
+  memberEmail?: string;
+}): boolean {
+  if (entry.type !== 'expense') return false;
+  if (entry.memberId === JOINT_POOL_MEMBER_ID) return true;
+  if (!entry.memberEmail && (entry.memberName || '').trim().toLowerCase() === JOINT_POOL_MEMBER_NAME.toLowerCase()) {
+    return true;
+  }
+  return false;
+}
+
 export const JOINT_WITHDRAWAL_CATEGORIES: Array<import('../types').JointEntryCategory> = [
   'Transfer',
+  'Reimbursement',
   'Other',
 ];
 
@@ -108,6 +173,7 @@ export const ALL_JOINT_CATEGORIES: Array<import('../types').JointEntryCategory> 
   'Investment',
   'Refund',
   'Transfer',
+  'Reimbursement',
 ];
 
 export const RECURRING_FREQUENCIES: Array<{

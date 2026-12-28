@@ -17,7 +17,13 @@ import type {
   SimplifiedTransfer,
   TransactionRecord,
 } from '../types';
-import { roundMoney, splitCategoryPath } from './validation';
+import {
+  isJointPoolExpense,
+  JOINT_POOL_MEMBER_ID,
+  JOINT_REIMBURSEMENT_CATEGORY,
+  roundMoney,
+  splitCategoryPath,
+} from './validation';
 
 const EPS = 0.005;
 
@@ -91,6 +97,8 @@ export function computeCashFlow(
   let reimbursementsReceived = 0;
   let cashOutExpenses = 0;
   let settlementsPaid = 0;
+  let jointExtraPaid = 0;
+  let jointReimbursed = 0;
   let personalSpending = 0;
   let grossSharedPaidByMe = 0;
 
@@ -102,8 +110,10 @@ export function computeCashFlow(
     } else if (tx.type === 'settlement') {
       if (tx.settlementDirection === 'received_from_them') {
         reimbursementsReceived += tx.amount;
+        if (tx.isJointSynced) jointReimbursed += tx.amount;
       } else if (tx.settlementDirection === 'paid_to_them') {
         settlementsPaid += tx.amount;
+        if (tx.isJointSynced) jointExtraPaid += tx.amount;
       }
     } else if (tx.type === 'expense') {
       personalSpending += tx.personalShare;
@@ -133,6 +143,8 @@ export function computeCashFlow(
     grossSharedPaidByMe: roundMoney(grossSharedPaidByMe),
     reimbursementsReceived: roundMoney(reimbursementsReceived),
     settlementsPaid: roundMoney(settlementsPaid),
+    jointExtraPaid: roundMoney(jointExtraPaid),
+    jointReimbursed: roundMoney(jointReimbursed),
     realSavings,
     savingsRate,
   };
@@ -432,6 +444,96 @@ export function projectSharedExpenseForUser(
   };
 }
 
+/**
+ * Projects a member's extra out-of-pocket joint expenses and joint pool reimbursements
+ * into their personal cash flow as read-only settlement records so their personal
+ * cash outflow and net cash flow reflect real money leaving/returning to their account
+ * without changing true personal spending, budgets, or friend IOU balances.
+ */
+export function projectJointEntriesForUser(
+  entriesByAccount: Record<string, JointAccountEntryRecord[]>,
+  myEmailRaw: string,
+  myUid: string
+): TransactionRecord[] {
+  const myEmail = myEmailRaw.trim().toLowerCase();
+  if (!myEmail && !myUid) return [];
+
+  const projected: TransactionRecord[] = [];
+  for (const entries of Object.values(entriesByAccount)) {
+    for (const entry of entries) {
+      const entryEmail = (entry.memberEmail || '').trim().toLowerCase();
+      const isMine =
+        (Boolean(myEmail) && entryEmail === myEmail) ||
+        (Boolean(myUid) && entry.memberId === myUid);
+      if (!isMine) continue;
+
+      if (entry.type === 'expense' && !isJointPoolExpense(entry)) {
+        projected.push({
+          id: `jextra_${entry.id}`,
+          ownerId: myUid,
+          type: 'settlement',
+          title: entry.title,
+          amount: entry.amount,
+          personalShare: 0,
+          category: 'Settlement',
+          date: entry.date,
+          notes: entry.notes || 'Paid extra from own pocket for joint account',
+          isShared: false,
+          groupId: entry.accountId,
+          groupName: entry.accountName,
+          paidByMemberId: 'self',
+          paidByMemberName: entry.memberName,
+          paidByMemberEmail: entry.memberEmail,
+          splitMethod: 'none',
+          splits: [],
+          settlementCounterpartyId: '',
+          settlementCounterpartyName: entry.accountName,
+          settlementCounterpartyEmail: '',
+          settlementDirection: 'paid_to_them',
+          isJointSynced: true,
+          jointAccountId: entry.accountId,
+          sourceJointEntryId: entry.id,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        });
+      } else if (
+        entry.type === 'withdrawal' &&
+        entry.category === JOINT_REIMBURSEMENT_CATEGORY
+      ) {
+        projected.push({
+          id: `jreimb_${entry.id}`,
+          ownerId: myUid,
+          type: 'settlement',
+          title: entry.title,
+          amount: entry.amount,
+          personalShare: 0,
+          category: 'Settlement',
+          date: entry.date,
+          notes: entry.notes || 'Reimbursed from joint account',
+          isShared: false,
+          groupId: entry.accountId,
+          groupName: entry.accountName,
+          paidByMemberId: JOINT_POOL_MEMBER_ID,
+          paidByMemberName: entry.accountName,
+          paidByMemberEmail: '',
+          splitMethod: 'none',
+          splits: [],
+          settlementCounterpartyId: '',
+          settlementCounterpartyName: entry.accountName,
+          settlementCounterpartyEmail: '',
+          settlementDirection: 'received_from_them',
+          isJointSynced: true,
+          jointAccountId: entry.accountId,
+          sourceJointEntryId: entry.id,
+          createdAt: entry.createdAt,
+          updatedAt: entry.updatedAt,
+        });
+      }
+    }
+  }
+  return projected;
+}
+
 export function computeSimplifiedTransfers(balances: GroupMemberBalance[]): SimplifiedTransfer[] {
   const creditors = balances
     .filter((b) => b.netBalance > EPS)
@@ -567,6 +669,7 @@ export function computeFriendBalances(
   };
 
   for (const tx of transactions) {
+    if (tx.isJointSynced) continue;
     const groupKey = tx.groupId || '__direct__';
     if (tx.type === 'expense' && tx.isShared && tx.splits.length > 0) {
       if (tx.paidByMemberId === 'self') {
@@ -642,6 +745,8 @@ export function exportTransactionsCsv(
     'Shared',
     'Group',
     'Paid By',
+    'Payment Mode',
+    'Credit Card',
     'Split Method',
     'Notes',
   ];
@@ -652,8 +757,16 @@ export function exportTransactionsCsv(
     }
     return str;
   };
-  const rows = transactions.map((tx) =>
-    [
+  const rows = transactions.map((tx) => {
+    const modeLabel =
+      tx.paymentMode === 'cash'
+        ? 'Cash'
+        : tx.paymentMode === 'upi'
+          ? 'UPI'
+          : tx.paymentMode === 'credit_card'
+            ? 'Credit Card'
+            : '';
+    return [
       tx.date,
       tx.title,
       tx.type,
@@ -664,12 +777,14 @@ export function exportTransactionsCsv(
       tx.isShared ? 'Yes' : 'No',
       tx.groupName,
       tx.paidByMemberName,
+      modeLabel,
+      tx.creditCardName || '',
       tx.splitMethod,
       tx.notes,
     ]
       .map(escapeCsv)
-      .join(',')
-  );
+      .join(',');
+  });
   const csv = [headers.join(','), ...rows].join('\n');
   const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
@@ -699,15 +814,23 @@ export function computeJointAccountSummary(
 
   let totalDeposits = 0;
   let totalExpenses = 0;
+  let poolExpensesTotal = 0;
+  let extraExpensesTotal = 0;
   let totalWithdrawals = 0;
+  let totalReimbursed = 0;
   let monthDeposits = 0;
   let monthExpenses = 0;
+  let poolExpensesMonth = 0;
+  let extraExpensesMonth = 0;
   let monthWithdrawals = 0;
+  let monthReimbursed = 0;
 
   const memberMap = new Map<string, JointAccountMemberSummary>();
-  const ensureMember = (emailRaw: string, id: string, name: string) => {
+  const idToKey = new Map<string, string>();
+  const ensureMember = (emailRaw: string, id: string, name: string, uid = '') => {
     const email = (emailRaw || '').trim().toLowerCase();
-    const key = email || id || name.trim().toLowerCase();
+    const mappedById = (id && idToKey.get(id)) || (uid && idToKey.get(uid)) || '';
+    const key = (email && memberMap.has(email) ? email : '') || mappedById || email || id || name.trim().toLowerCase();
     if (!memberMap.has(key)) {
       memberMap.set(key, {
         key,
@@ -718,15 +841,23 @@ export function computeJointAccountSummary(
         depositsMonth: 0,
         spentTotal: 0,
         spentMonth: 0,
+        extraPaidTotal: 0,
+        extraPaidMonth: 0,
+        reimbursedTotal: 0,
+        owedBalance: 0,
         withdrawalsTotal: 0,
+        withdrawalsMonth: 0,
         contributionSharePct: 0,
+        contributionShareMonthPct: 0,
       });
     }
+    if (id) idToKey.set(id, key);
+    if (uid) idToKey.set(uid, key);
     return memberMap.get(key)!;
   };
 
   for (const m of members) {
-    ensureMember(m.email, m.id, m.name);
+    ensureMember(m.email, m.id, m.name, m.uid);
   }
 
   const catTotals = new Map<ExpenseCategory, number>();
@@ -734,9 +865,9 @@ export function computeJointAccountSummary(
 
   for (const entry of entries) {
     const inPeriod = isAllMonths || entry.date.startsWith(periodMonth);
-    const member = ensureMember(entry.memberEmail, entry.memberId, entry.memberName);
 
     if (entry.type === 'deposit') {
+      const member = ensureMember(entry.memberEmail, entry.memberId, entry.memberName);
       totalDeposits += entry.amount;
       member.depositsTotal = roundMoney(member.depositsTotal + entry.amount);
       if (inPeriod) {
@@ -745,42 +876,80 @@ export function computeJointAccountSummary(
       }
     } else if (entry.type === 'expense') {
       totalExpenses += entry.amount;
-      member.spentTotal = roundMoney(member.spentTotal + entry.amount);
+      const fromPool = isJointPoolExpense(entry);
+      if (fromPool) {
+        poolExpensesTotal += entry.amount;
+      } else {
+        extraExpensesTotal += entry.amount;
+        const member = ensureMember(entry.memberEmail, entry.memberId, entry.memberName);
+        member.spentTotal = roundMoney(member.spentTotal + entry.amount);
+        member.extraPaidTotal = roundMoney(member.extraPaidTotal + entry.amount);
+        if (inPeriod) {
+          member.spentMonth = roundMoney(member.spentMonth + entry.amount);
+          member.extraPaidMonth = roundMoney(member.extraPaidMonth + entry.amount);
+        }
+      }
       if (inPeriod) {
         monthExpenses += entry.amount;
-        member.spentMonth = roundMoney(member.spentMonth + entry.amount);
-        const cat = entry.category as ExpenseCategory;
+        if (fromPool) poolExpensesMonth += entry.amount;
+        else extraExpensesMonth += entry.amount;
+        const cat = splitCategoryPath(entry.category).parent as ExpenseCategory;
         catTotals.set(cat, (catTotals.get(cat) ?? 0) + entry.amount);
         catGrandTotal += entry.amount;
       }
     } else if (entry.type === 'withdrawal') {
+      const member = ensureMember(entry.memberEmail, entry.memberId, entry.memberName);
+      const isReimbursement = entry.category === JOINT_REIMBURSEMENT_CATEGORY;
       totalWithdrawals += entry.amount;
       member.withdrawalsTotal = roundMoney(member.withdrawalsTotal + entry.amount);
+      if (isReimbursement) {
+        totalReimbursed += entry.amount;
+        member.reimbursedTotal = roundMoney(member.reimbursedTotal + entry.amount);
+      }
       if (inPeriod) {
         monthWithdrawals += entry.amount;
+        member.withdrawalsMonth = roundMoney(member.withdrawalsMonth + entry.amount);
+        if (isReimbursement) monthReimbursed += entry.amount;
       }
     }
   }
 
   const roundedDeposits = roundMoney(totalDeposits);
   const roundedExpenses = roundMoney(totalExpenses);
+  const roundedPoolExpenses = roundMoney(poolExpensesTotal);
+  const roundedExtraExpenses = roundMoney(extraExpensesTotal);
   const roundedWithdrawals = roundMoney(totalWithdrawals);
-  const currentBalance = roundMoney(openingBalance + roundedDeposits - roundedExpenses - roundedWithdrawals);
+  const roundedReimbursed = roundMoney(totalReimbursed);
+  // Real joint bank balance only subtracts pool-paid expenses and withdrawals (including reimbursements)
+  const currentBalance = roundMoney(openingBalance + roundedDeposits - roundedPoolExpenses - roundedWithdrawals);
   const roundedMonthDeposits = roundMoney(monthDeposits);
   const roundedMonthExpenses = roundMoney(monthExpenses);
+  const roundedMonthPoolExpenses = roundMoney(poolExpensesMonth);
+  const roundedMonthExtraExpenses = roundMoney(extraExpensesMonth);
   const roundedMonthWithdrawals = roundMoney(monthWithdrawals);
-  const monthNet = roundMoney(roundedMonthDeposits - roundedMonthExpenses - roundedMonthWithdrawals);
+  const roundedMonthReimbursed = roundMoney(monthReimbursed);
+  const monthNet = roundMoney(roundedMonthDeposits - roundedMonthPoolExpenses - roundedMonthWithdrawals);
 
   const memberSummaries = Array.from(memberMap.values())
     .map((m) => ({
       ...m,
+      owedBalance: roundMoney(Math.max(0, m.extraPaidTotal - m.reimbursedTotal)),
       contributionSharePct:
         roundedDeposits > 0 ? roundMoney((m.depositsTotal / roundedDeposits) * 100) : 0,
+      contributionShareMonthPct:
+        roundedMonthDeposits > 0 ? roundMoney((m.depositsMonth / roundedMonthDeposits) * 100) : 0,
     }))
     .sort((a, b) => {
       if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+      const aPrimary = isAllMonths ? a.depositsTotal : a.depositsMonth;
+      const bPrimary = isAllMonths ? b.depositsTotal : b.depositsMonth;
+      if (bPrimary !== aPrimary) return bPrimary - aPrimary;
       return b.depositsTotal - a.depositsTotal;
     });
+
+  const totalOwedToMembers = roundMoney(
+    memberSummaries.reduce((sum, m) => sum + m.owedBalance, 0)
+  );
 
   const categoryBreakdown = Array.from(catTotals.entries())
     .map(([category, amount]) => ({
@@ -795,11 +964,18 @@ export function computeJointAccountSummary(
     openingBalance,
     totalDeposits: roundedDeposits,
     totalExpenses: roundedExpenses,
+    poolExpensesTotal: roundedPoolExpenses,
+    extraExpensesTotal: roundedExtraExpenses,
     totalWithdrawals: roundedWithdrawals,
+    totalReimbursed: roundedReimbursed,
+    totalOwedToMembers,
     currentBalance,
     monthDeposits: roundedMonthDeposits,
     monthExpenses: roundedMonthExpenses,
+    poolExpensesMonth: roundedMonthPoolExpenses,
+    extraExpensesMonth: roundedMonthExtraExpenses,
     monthWithdrawals: roundedMonthWithdrawals,
+    monthReimbursed: roundedMonthReimbursed,
     monthNet,
     memberSummaries,
     categoryBreakdown,

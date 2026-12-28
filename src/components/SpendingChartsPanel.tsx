@@ -18,7 +18,16 @@ import {
   formatCurrency,
   formatDisplayDate,
 } from '../lib/accounting';
-import { roundMoney, splitCategoryPath, todayIsoDate } from '../lib/validation';
+import { roundMoney, todayIsoDate } from '../lib/validation';
+import { computeBreakdownDonutData } from './charts/breakdownData';
+import {
+  type ChartPeriod,
+  PERIOD_OPTIONS,
+  getPeriodRange,
+  pad2,
+} from './charts/chartPeriods';
+
+export type { ChartPeriod };
 
 export interface ChartEntry {
   type: 'expense' | 'income';
@@ -26,13 +35,6 @@ export interface ChartEntry {
   category: string;
   date: string; // YYYY-MM-DD
 }
-
-export type ChartPeriod =
-  | 'this_month'
-  | 'last_month'
-  | 'this_quarter'
-  | 'this_year'
-  | 'all_time';
 
 interface SpendingChartsPanelProps {
   entries: ChartEntry[];
@@ -43,28 +45,6 @@ interface SpendingChartsPanelProps {
   contextLabel?: string;
 }
 
-const DONUT_COLORS = [
-  '#0D6E5C', // Emerald
-  '#0284C7', // Cerulean blue
-  '#D97706', // Warm amber
-  '#DC2626', // Crimson
-  '#334155', // Deep slate
-  '#7C3AED', // Violet
-  '#94A3B8', // Muted gray (Other)
-];
-
-const PERIOD_OPTIONS: Array<{ value: ChartPeriod; label: string }> = [
-  { value: 'this_month', label: 'This month' },
-  { value: 'last_month', label: 'Last month' },
-  { value: 'this_quarter', label: 'This quarter' },
-  { value: 'this_year', label: 'This year' },
-  { value: 'all_time', label: 'All time' },
-];
-
-function pad2(n: number): string {
-  return String(n).padStart(2, '0');
-}
-
 function toIso(d: Date): string {
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
 }
@@ -73,65 +53,19 @@ function shortMonthDay(iso: string): string {
   return iso.length >= 10 ? iso.slice(5, 10) : iso;
 }
 
-function daysBetweenInclusive(startIso: string, endIso: string): number {
-  const s = new Date(`${startIso}T00:00:00`);
-  const e = new Date(`${endIso}T00:00:00`);
-  const diff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24));
-  return Math.max(1, diff + 1);
-}
-
-function getPeriodRange(
-  period: ChartPeriod,
-  todayIso: string,
-  entries: ChartEntry[]
-): { start: string; end: string; daysForAvg: number } {
-  const [y, m] = todayIso.split('-').map(Number);
-  if (period === 'this_month') {
-    const start = `${y}-${pad2(m)}-01`;
-    const lastDay = new Date(y, m, 0).getDate();
-    const end = `${y}-${pad2(m)}-${pad2(lastDay)}`;
-    return { start, end, daysForAvg: daysBetweenInclusive(start, todayIso < end ? todayIso : end) };
-  }
-  if (period === 'last_month') {
-    const prev = new Date(y, m - 2, 1);
-    const py = prev.getFullYear();
-    const pm = prev.getMonth() + 1;
-    const lastDay = new Date(py, pm, 0).getDate();
-    const start = `${py}-${pad2(pm)}-01`;
-    const end = `${py}-${pad2(pm)}-${pad2(lastDay)}`;
-    return { start, end, daysForAvg: daysBetweenInclusive(start, end) };
-  }
-  if (period === 'this_quarter') {
-    const qStartMonth = Math.floor((m - 1) / 3) * 3 + 1;
-    const qEndMonth = qStartMonth + 2;
-    const lastDay = new Date(y, qEndMonth, 0).getDate();
-    const start = `${y}-${pad2(qStartMonth)}-01`;
-    const end = `${y}-${pad2(qEndMonth)}-${pad2(lastDay)}`;
-    return { start, end, daysForAvg: daysBetweenInclusive(start, todayIso < end ? todayIso : end) };
-  }
-  if (period === 'this_year') {
-    const start = `${y}-01-01`;
-    const end = `${y}-12-31`;
-    return { start, end, daysForAvg: daysBetweenInclusive(start, todayIso < end ? todayIso : end) };
-  }
-  // all_time
-  const dates = entries.map((e) => e.date).filter((d) => d && d.length === 10).sort();
-  const start = dates[0] || todayIso;
-  const end = dates[dates.length - 1] && dates[dates.length - 1] > todayIso ? dates[dates.length - 1] : todayIso;
-  return { start, end, daysForAvg: daysBetweenInclusive(start, end) };
-}
-
 export function SpendingChartsPanel({
   entries,
   currency,
   expenseLabel = 'Expense',
   incomeLabel = 'Income',
-  defaultPeriod = 'this_year',
+  defaultPeriod = 'this_month',
   contextLabel,
 }: SpendingChartsPanelProps) {
   const [mode, setMode] = useState<'expense' | 'income'>('expense');
   const [period, setPeriod] = useState<ChartPeriod>(defaultPeriod);
-  const [activeSliceIdx, setActiveSliceIdx] = useState<number | null>(null);
+  const [hoverTarget, setHoverTarget] = useState<{ parentName?: string; subId?: string } | null>(
+    null
+  );
 
   const todayIso = todayIsoDate();
 
@@ -169,68 +103,25 @@ export function SpendingChartsPanel({
     };
   }, [entries, mode, todayIso]);
 
-  // --- Category Donut chart data ---
+  // --- Category & Subcategory Donut chart data ---
   const donut = useMemo(() => {
     const { start, end, daysForAvg } = getPeriodRange(period, todayIso, entries);
-    const byCat = new Map<string, { amount: number; count: number }>();
-    let grandTotal = 0;
+    const filteredItems: Array<{ category: string; amount: number }> = [];
 
     for (const e of entries) {
       if (e.type !== mode || e.amount <= 0) continue;
       if (period !== 'all_time' && (e.date < start || e.date > end)) continue;
-      const parentCat = splitCategoryPath(e.category).parent;
-      const prev = byCat.get(parentCat) ?? { amount: 0, count: 0 };
-      byCat.set(parentCat, { amount: prev.amount + e.amount, count: prev.count + 1 });
-      grandTotal += e.amount;
+      filteredItems.push({ category: e.category, amount: e.amount });
     }
 
-    const sorted = Array.from(byCat.entries())
-      .map(([name, val]) => ({
-        name,
-        amount: roundMoney(val.amount),
-        count: val.count,
-      }))
-      .sort((a, b) => b.amount - a.amount);
-
-    const maxVisible = 6;
-    let slices: Array<{ name: string; amount: number; count: number; pct: number; color: string }> = [];
-
-    if (sorted.length <= maxVisible) {
-      slices = sorted.map((s, idx) => ({
-        ...s,
-        pct: grandTotal > 0 ? roundMoney((s.amount / grandTotal) * 100) : 0,
-        color: DONUT_COLORS[idx % (DONUT_COLORS.length - 1)],
-      }));
-    } else {
-      const top = sorted.slice(0, maxVisible);
-      const rest = sorted.slice(maxVisible);
-      const restAmount = roundMoney(rest.reduce((sum, r) => sum + r.amount, 0));
-      const restCount = rest.reduce((sum, r) => sum + r.count, 0);
-      slices = [
-        ...top.map((s, idx) => ({
-          ...s,
-          pct: grandTotal > 0 ? roundMoney((s.amount / grandTotal) * 100) : 0,
-          color: DONUT_COLORS[idx],
-        })),
-        {
-          name: `Other (${rest.length})`,
-          amount: restAmount,
-          count: restCount,
-          pct: grandTotal > 0 ? roundMoney((restAmount / grandTotal) * 100) : 0,
-          color: DONUT_COLORS[DONUT_COLORS.length - 1],
-        },
-      ];
-    }
-
-    const roundedTotal = roundMoney(grandTotal);
-    const dailyAvg = roundMoney(roundedTotal / Math.max(1, daysForAvg));
+    const breakdown = computeBreakdownDonutData(filteredItems, 6);
+    const dailyAvg = roundMoney(breakdown.total / Math.max(1, daysForAvg));
 
     return {
       start,
       end,
-      total: roundedTotal,
       dailyAvg,
-      slices,
+      ...breakdown,
     };
   }, [entries, mode, period, todayIso]);
 
@@ -269,7 +160,7 @@ export function SpendingChartsPanel({
                 checked={mode === 'expense'}
                 onChange={() => {
                   setMode('expense');
-                  setActiveSliceIdx(null);
+                  setHoverTarget(null);
                 }}
                 className="w-3.5 h-3.5 accent-[#1E293B] cursor-pointer"
               />
@@ -282,7 +173,7 @@ export function SpendingChartsPanel({
                 checked={mode === 'income'}
                 onChange={() => {
                   setMode('income');
-                  setActiveSliceIdx(null);
+                  setHoverTarget(null);
                 }}
                 className="w-3.5 h-3.5 accent-[#0D6E5C] cursor-pointer"
               />
@@ -351,7 +242,7 @@ export function SpendingChartsPanel({
               {modeLabel} breakdown
             </h2>
             <p className="text-xs font-mono text-slate-500 mt-0.5">
-              {donut.start} – {donut.end}
+              {donut.start === donut.end ? donut.start : `${donut.start} – ${donut.end}`}
             </p>
           </div>
 
@@ -360,7 +251,7 @@ export function SpendingChartsPanel({
             value={period}
             onChange={(e) => {
               setPeriod(e.target.value as ChartPeriod);
-              setActiveSliceIdx(null);
+              setHoverTarget(null);
             }}
             className="px-2.5 py-1.5 text-xs font-medium bg-white border border-slate-200 rounded-lg text-slate-700 focus:border-[#0D6E5C] cursor-pointer"
           >
@@ -380,8 +271,8 @@ export function SpendingChartsPanel({
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-center gap-6 my-auto">
-            {/* Donut graphic with center total + daily average */}
-            <div className="relative w-[220px] h-[220px] shrink-0">
+            {/* Donut graphic with inner parent ring and outer subcategory ring */}
+            <div className="relative w-[228px] h-[228px] shrink-0">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie
@@ -390,27 +281,78 @@ export function SpendingChartsPanel({
                     nameKey="name"
                     cx="50%"
                     cy="50%"
-                    innerRadius={62}
-                    outerRadius={94}
-                    paddingAngle={1.5}
+                    startAngle={90}
+                    endAngle={-270}
+                    innerRadius={donut.hasAnySubcategory ? 54 : 62}
+                    outerRadius={donut.hasAnySubcategory ? 78 : 96}
+                    paddingAngle={donut.hasAnySubcategory ? 0 : 1.5}
                     stroke="#FFFFFF"
                     strokeWidth={2}
-                    onMouseEnter={(_, idx) => setActiveSliceIdx(idx)}
-                    onMouseLeave={() => setActiveSliceIdx(null)}
+                    onMouseEnter={(_, idx) => {
+                      const s = donut.slices[idx];
+                      if (s) setHoverTarget({ parentName: s.name });
+                    }}
+                    onMouseLeave={() => setHoverTarget(null)}
                   >
-                    {donut.slices.map((slice, idx) => (
-                      <Cell
-                        key={slice.name}
-                        fill={slice.color}
-                        opacity={activeSliceIdx === null || activeSliceIdx === idx ? 1 : 0.45}
-                      />
-                    ))}
+                    {donut.slices.map((slice) => {
+                      const isDimmed =
+                        hoverTarget !== null && hoverTarget.parentName !== slice.name;
+                      return (
+                        <Cell
+                          key={slice.name}
+                          fill={slice.color}
+                          opacity={isDimmed ? 0.35 : 1}
+                        />
+                      );
+                    })}
                   </Pie>
+                  {donut.hasAnySubcategory && (
+                    <Pie
+                      data={donut.subSlices}
+                      dataKey="amount"
+                      nameKey="name"
+                      cx="50%"
+                      cy="50%"
+                      startAngle={90}
+                      endAngle={-270}
+                      innerRadius={82}
+                      outerRadius={106}
+                      paddingAngle={0}
+                      stroke="#FFFFFF"
+                      strokeWidth={1.5}
+                      onMouseEnter={(_, idx) => {
+                        const sub = donut.subSlices[idx];
+                        if (sub) {
+                          setHoverTarget({ parentName: sub.parentName, subId: sub.id });
+                        }
+                      }}
+                      onMouseLeave={() => setHoverTarget(null)}
+                    >
+                      {donut.subSlices.map((sub) => {
+                        const isDimmed =
+                          hoverTarget !== null &&
+                          (hoverTarget.subId
+                            ? hoverTarget.subId !== sub.id
+                            : hoverTarget.parentName !== sub.parentName);
+                        return (
+                          <Cell
+                            key={sub.id}
+                            fill={sub.color}
+                            opacity={isDimmed ? 0.3 : 1}
+                          />
+                        );
+                      })}
+                    </Pie>
+                  )}
                   <Tooltip
-                    formatter={(value: unknown, name: unknown) => [
-                      formatCurrency(Number(value), currency),
-                      String(name),
-                    ]}
+                    formatter={(value: unknown, name: unknown) => {
+                      const num = Number(value);
+                      const pct = donut.total > 0 ? roundMoney((num / donut.total) * 100) : 0;
+                      return [
+                        `${formatCurrency(num, currency)} (${pct.toFixed(1)}% of ${modeLabel.toLowerCase()})`,
+                        String(name),
+                      ];
+                    }}
                     contentStyle={{
                       borderRadius: 8,
                       border: '1px solid #E2E8F0',
@@ -430,33 +372,70 @@ export function SpendingChartsPanel({
               </div>
             </div>
 
-            {/* Clean grouped legend */}
-            <ul className="flex-1 w-full space-y-2.5 min-w-0">
-              {donut.slices.map((slice, idx) => {
-                const isHighlighted = activeSliceIdx === idx;
+            {/* Clean grouped legend with subcategory percentages */}
+            <ul className="flex-1 w-full space-y-1.5 min-w-0 max-h-[264px] overflow-y-auto pr-1">
+              {donut.slices.map((slice) => {
+                const isParentHighlighted =
+                  hoverTarget?.parentName === slice.name && !hoverTarget?.subId;
                 return (
-                  <li
-                    key={slice.name}
-                    onMouseEnter={() => setActiveSliceIdx(idx)}
-                    onMouseLeave={() => setActiveSliceIdx(null)}
-                    className={`flex items-center justify-between gap-2 text-xs rounded-md px-1.5 py-1 transition-colors ${
-                      isHighlighted ? 'bg-slate-50' : ''
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="w-2.5 h-2.5 rounded-xs shrink-0"
-                        style={{ backgroundColor: slice.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="font-medium text-slate-800 truncate">{slice.name}</span>
+                  <li key={slice.name} className="space-y-0.5">
+                    <div
+                      onMouseEnter={() => setHoverTarget({ parentName: slice.name })}
+                      onMouseLeave={() => setHoverTarget(null)}
+                      className={`flex items-center justify-between gap-2 text-xs rounded-md px-1.5 py-1 transition-colors ${
+                        isParentHighlighted ? 'bg-slate-100' : 'hover:bg-slate-50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: slice.color }}
+                          aria-hidden="true"
+                        />
+                        <span className="font-medium text-slate-800 truncate">{slice.name}</span>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0 font-mono font-tabular">
+                        <span className="text-slate-600 font-medium">{slice.pct.toFixed(1)}%</span>
+                        <span className="text-slate-900 font-medium w-[78px] text-right">
+                          {formatCurrency(slice.amount, currency)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0 font-mono font-tabular">
-                      <span className="text-slate-500">{slice.pct.toFixed(1)}%</span>
-                      <span className="text-slate-900 font-medium w-[78px] text-right">
-                        {formatCurrency(slice.amount, currency)}
-                      </span>
-                    </div>
+
+                    {slice.subcategories.length > 0 && (
+                      <ul className="pl-4 space-y-0.5">
+                        {slice.subcategories.map((sub) => {
+                          const isSubHighlighted = hoverTarget?.subId === sub.id;
+                          return (
+                            <li
+                              key={sub.id}
+                              onMouseEnter={() =>
+                                setHoverTarget({ parentName: slice.name, subId: sub.id })
+                              }
+                              onMouseLeave={() => setHoverTarget(null)}
+                              className={`flex items-center justify-between gap-2 text-[11px] rounded-md px-1.5 py-0.5 transition-colors ${
+                                isSubHighlighted ? 'bg-slate-100' : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex items-center gap-1.5 min-w-0">
+                                <span
+                                  className="w-2 h-2 rounded-full shrink-0 border border-slate-200/80"
+                                  style={{ backgroundColor: sub.color }}
+                                  aria-hidden="true"
+                                />
+                                <span className="text-slate-600 truncate">{sub.subName}</span>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0 font-mono font-tabular">
+                                <span className="text-slate-500">{sub.pct.toFixed(1)}%</span>
+                                <span className="text-slate-700 w-[78px] text-right">
+                                  {formatCurrency(sub.amount, currency)}
+                                </span>
+                              </div>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </li>
                 );
               })}

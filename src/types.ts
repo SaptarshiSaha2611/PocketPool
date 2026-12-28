@@ -32,6 +32,8 @@ export interface CustomCategoryRecord {
   ownerId: string;
   name: string;
   kind: CustomCategoryKind;
+  hidden?: boolean;
+  isBuiltInVirtual?: boolean;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -41,6 +43,49 @@ export type SplitMethod = 'none' | 'equal' | 'exact' | 'percentage';
 export type GroupCategory = 'Trip' | 'Home' | 'Couple' | 'Dining' | 'Event' | 'Other';
 
 export type SettlementDirection = 'none' | 'paid_to_them' | 'received_from_them';
+
+export type PaymentMode = 'none' | 'cash' | 'upi' | 'credit_card';
+
+export interface CreditCardRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  statementDay?: number;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export interface CreditCardPaymentRecord {
+  id: string;
+  ownerId: string;
+  cardId: string;
+  cardName: string;
+  cycleKey: string; // YYYY-MM (the statement closing month)
+  amount: number;
+  paidDate: string; // YYYY-MM-DD
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
+
+export type CreditCardStatementStatus = 'no_due' | 'unpaid' | 'partial' | 'paid' | 'advance';
+
+export interface CreditCardCycleSummary {
+  cycleKey: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  label: string;
+  openingBalance: number; // > 0 unpaid carried in, < 0 advance credit carried in
+  purchases: TransactionRecord[];
+  purchasesTotal: number;
+  statementDue: number; // openingBalance + purchasesTotal
+  payments: CreditCardPaymentRecord[];
+  paymentsTotal: number;
+  closingBalance: number; // statementDue - paymentsTotal
+  remainingBalance: number; // max(0, closingBalance)
+  advanceBalance: number; // max(0, -closingBalance)
+  status: CreditCardStatementStatus;
+}
 
 export interface SplitEntry {
   memberId: string;
@@ -95,7 +140,13 @@ export interface TransactionRecord {
   settlementCounterpartyName: string;
   settlementCounterpartyEmail?: string;
   settlementDirection: SettlementDirection;
+  paymentMode?: PaymentMode;
+  creditCardId?: string;
+  creditCardName?: string;
   isCollaborative?: boolean;
+  isJointSynced?: boolean;
+  jointAccountId?: string;
+  sourceJointEntryId?: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -169,7 +220,34 @@ export interface FriendRecord {
   updatedAt?: Timestamp;
 }
 
-export type AppView = 'overview' | 'transactions' | 'budgets' | 'recurring' | 'groups' | 'joint' | 'friends';
+export type AppView =
+  | 'overview'
+  | 'transactions'
+  | 'budgets'
+  | 'cards'
+  | 'rds'
+  | 'categories'
+  | 'recurring'
+  | 'groups'
+  | 'joint'
+  | 'friends';
+
+export type RdCompounding = 'quarterly' | 'monthly' | 'half_yearly' | 'yearly';
+
+export interface RecurringDepositRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  category: string; // Optional linked category path (e.g. "Savings:Rd home repairing")
+  monthlyAmount: number;
+  interestRate: number; // Annual % p.a.
+  compounding: RdCompounding;
+  startDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD
+  notes: string;
+  createdAt?: Timestamp;
+  updatedAt?: Timestamp;
+}
 
 export type RecurringFrequency = 'daily' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
 
@@ -213,7 +291,7 @@ export interface QuickPresetRecord {
 
 export type JointAccountEntryType = 'deposit' | 'expense' | 'withdrawal';
 
-export type JointEntryCategory = ExpenseCategory | IncomeCategory | 'Transfer';
+export type JointEntryCategory = ExpenseCategory | IncomeCategory | 'Transfer' | 'Reimbursement';
 
 export interface JointAccountRecord {
   id: string;
@@ -266,19 +344,32 @@ export interface JointAccountMemberSummary {
   depositsMonth: number;
   spentTotal: number;
   spentMonth: number;
+  extraPaidTotal: number;
+  extraPaidMonth: number;
+  reimbursedTotal: number;
+  owedBalance: number;
   withdrawalsTotal: number;
+  withdrawalsMonth: number;
   contributionSharePct: number;
+  contributionShareMonthPct: number;
 }
 
 export interface JointAccountSummary {
   openingBalance: number;
   totalDeposits: number;
   totalExpenses: number;
+  poolExpensesTotal: number;
+  extraExpensesTotal: number;
   totalWithdrawals: number;
+  totalReimbursed: number;
+  totalOwedToMembers: number;
   currentBalance: number;
   monthDeposits: number;
   monthExpenses: number;
+  poolExpensesMonth: number;
+  extraExpensesMonth: number;
   monthWithdrawals: number;
+  monthReimbursed: number;
   monthNet: number;
   memberSummaries: JointAccountMemberSummary[];
   categoryBreakdown: Array<{ category: ExpenseCategory; amount: number; sharePct: number }>;
@@ -323,6 +414,8 @@ export interface CashFlowSummary {
   grossSharedPaidByMe: number;
   reimbursementsReceived: number;
   settlementsPaid: number;
+  jointExtraPaid: number;
+  jointReimbursed: number;
   realSavings: number;
   savingsRate: number;
 }

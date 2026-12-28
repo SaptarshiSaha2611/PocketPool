@@ -246,7 +246,7 @@ export function JointAccountModal({
                     <input
                       type="email"
                       maxLength={160}
-                      placeholder="partner@gmail.com"
+                      placeholder="Partner email (required to share)"
                       value={m.email}
                       onChange={(e) =>
                         setMembers((prev) =>

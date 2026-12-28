@@ -12,7 +12,10 @@ import type {
 } from '../../types';
 import {
   EXPENSE_CATEGORIES,
+  isJointPoolExpense,
   JOINT_DEPOSIT_CATEGORIES,
+  JOINT_POOL_MEMBER_ID,
+  JOINT_POOL_MEMBER_NAME,
   JOINT_WITHDRAWAL_CATEGORIES,
   todayIsoDate,
 } from '../../lib/validation';
@@ -39,6 +42,7 @@ interface JointEntryModalProps {
   onAddCategory: (name: string, kind: CustomCategoryKind) => Promise<CustomCategoryRecord>;
   onRenameCategory: (category: CustomCategoryRecord, newName: string) => Promise<string>;
   onDeleteCategory: (category: CustomCategoryRecord) => Promise<void>;
+  onOpenManageCategories?: () => void;
   onSave: (
     input: JointAccountEntryInput,
     editId?: string,
@@ -70,6 +74,7 @@ export function JointEntryModal({
   onAddCategory,
   onRenameCategory,
   onDeleteCategory,
+  onOpenManageCategories,
   onSave,
   onClose,
 }: JointEntryModalProps) {
@@ -94,13 +99,17 @@ export function JointEntryModal({
       setCategory(editingEntry.category);
       setDate(editingEntry.date);
       setNotes(editingEntry.notes);
-      const matched = memberOptions.find(
-        (o) =>
-          (editingEntry.memberEmail &&
-            o.email.toLowerCase() === editingEntry.memberEmail.toLowerCase()) ||
-          o.memberId === editingEntry.memberId
-      );
-      setMemberKey(matched ? matched.key : memberOptions[0]?.key || 'self');
+      if (isJointPoolExpense(editingEntry)) {
+        setMemberKey(JOINT_POOL_MEMBER_ID);
+      } else {
+        const matched = memberOptions.find(
+          (o) =>
+            (editingEntry.memberEmail &&
+              o.email.toLowerCase() === editingEntry.memberEmail.toLowerCase()) ||
+            o.memberId === editingEntry.memberId
+        );
+        setMemberKey(matched ? matched.key : memberOptions[0]?.key || 'self');
+      }
     } else {
       setType(initialType);
       setTitle('');
@@ -108,8 +117,12 @@ export function JointEntryModal({
       setCategory(defaultCategoryForType(initialType));
       setDate(todayIsoDate());
       setNotes('');
-      const selfOpt = memberOptions.find((o) => o.isSelf) ?? memberOptions[0];
-      setMemberKey(selfOpt?.key || 'self');
+      if (initialType === 'expense') {
+        setMemberKey(JOINT_POOL_MEMBER_ID);
+      } else {
+        const selfOpt = memberOptions.find((o) => o.isSelf) ?? memberOptions[0];
+        setMemberKey(selfOpt?.key || 'self');
+      }
     }
     setMakeRecurring(false);
     setRecurringFreq('monthly');
@@ -122,6 +135,12 @@ export function JointEntryModal({
     setType(next);
     if (!categoriesForType(next).includes(category)) {
       setCategory(defaultCategoryForType(next));
+    }
+    if (next === 'expense' && !editingEntry) {
+      setMemberKey(JOINT_POOL_MEMBER_ID);
+    } else if (next !== 'expense' && memberKey === JOINT_POOL_MEMBER_ID) {
+      const selfOpt = memberOptions.find((o) => o.isSelf) ?? memberOptions[0];
+      setMemberKey(selfOpt?.key || 'self');
     }
   };
 
@@ -136,7 +155,14 @@ export function JointEntryModal({
       setError('Please enter an amount greater than 0.');
       return;
     }
-    const chosen = memberOptions.find((o) => o.key === memberKey) ?? memberOptions[0];
+    const isPool = type === 'expense' && memberKey === JOINT_POOL_MEMBER_ID;
+    const chosen = isPool
+      ? {
+          memberId: JOINT_POOL_MEMBER_ID,
+          name: JOINT_POOL_MEMBER_NAME,
+          email: '',
+        }
+      : memberOptions.find((o) => o.key === memberKey) ?? memberOptions[0];
 
     setSaving(true);
     setError(null);
@@ -297,13 +323,14 @@ export function JointEntryModal({
                 onAddCategory={onAddCategory}
                 onRenameCategory={onRenameCategory}
                 onDeleteCategory={onDeleteCategory}
+                onOpenManageCategories={onOpenManageCategories}
                 compact
               />
             </div>
 
             <div>
               <label htmlFor="je-member" className="block text-xs font-medium text-slate-700 mb-1">
-                {type === 'deposit' ? 'Sent by' : type === 'expense' ? 'Spent by' : 'Withdrawn by'}
+                {type === 'deposit' ? 'Sent by' : type === 'expense' ? 'Paid by' : 'Withdrawn by'}
               </label>
               <select
                 id="je-member"
@@ -311,14 +338,26 @@ export function JointEntryModal({
                 onChange={(e) => setMemberKey(e.target.value)}
                 className="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:border-[#0D6E5C]"
               >
+                {type === 'expense' && (
+                  <option value={JOINT_POOL_MEMBER_ID}>Jointly paid (from pool)</option>
+                )}
                 {memberOptions.map((m) => (
                   <option key={m.key} value={m.key}>
                     {m.isSelf ? `${m.name} (You)` : m.name}
+                    {type === 'expense' ? ' — extra from own pocket' : ''}
                   </option>
                 ))}
               </select>
             </div>
           </div>
+
+          {type === 'expense' && (
+            <p className="text-[11px] text-slate-500 -mt-2">
+              {memberKey === JOINT_POOL_MEMBER_ID
+                ? 'Deducts from the joint account balance.'
+                : `Tracked as extra paid by ${memberOptions.find((o) => o.key === memberKey)?.name || 'member'} — does not reduce the pool balance, and is deducted from their personal cash flow until reimbursed.`}
+            </p>
+          )}
 
           {!editingEntry && type !== 'withdrawal' && (
             <RecurringToggleSection

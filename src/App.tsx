@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { Menu, Plus } from 'lucide-react';
+import {
+  Landmark,
+  LayoutDashboard,
+  ListOrdered,
+  Menu,
+  PieChart,
+  Plus,
+} from 'lucide-react';
 import { auth, testConnection } from './lib/firebase';
 import { ensureUserProfile, normalizeEmail } from './lib/firestoreService';
 import { getUserErrorMessage } from './lib/errors';
 import {
   computeFriendBalances,
   getRecentMonthKeys,
+  projectJointEntriesForUser,
   projectSharedExpenseForUser,
 } from './lib/accounting';
 import { currentMonthKey } from './lib/validation';
@@ -19,6 +27,8 @@ import type {
   AppView,
   GroupMemberRecord,
   GroupRecord,
+  JointAccountEntryRecord,
+  JointAccountRecord,
   SettlementDirection,
   TransactionRecord,
 } from './types';
@@ -28,6 +38,9 @@ import { Sidebar } from './components/Sidebar';
 import { OverviewView } from './components/OverviewView';
 import { TransactionsView } from './components/TransactionsView';
 import { BudgetsView } from './components/BudgetsView';
+import { CategoriesView } from './components/CategoriesView';
+import { CreditCardsView } from './components/CreditCardsView';
+import { RecurringDepositsView } from './components/RecurringDepositsView';
 import { RecurringView } from './components/RecurringView';
 import {
   RecurringApprovalBanner,
@@ -37,13 +50,18 @@ import { GroupsView } from './components/GroupsView';
 import { JointAccountsView } from './components/JointAccountsView';
 import { FriendsView } from './components/FriendsView';
 import { AddTransactionModal } from './components/AddTransactionModal';
+import { JointEntryModal, type JointMemberOption } from './components/joint/JointEntryModal';
 import { SettleUpModal } from './components/SettleUpModal';
 import { TruncationNotice } from './components/TruncationNotice';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const VIEW_TITLES: Record<AppView, string> = {
   overview: 'Overview',
   transactions: 'Transactions',
   budgets: 'Budgets',
+  cards: 'Credit Cards',
+  rds: 'Recurring Deposits',
+  categories: 'Categories',
   recurring: 'Recurring',
   groups: 'Groups',
   joint: 'Joint Accounts',
@@ -70,6 +88,12 @@ function AppShell() {
   const [editingTx, setEditingTx] = useState<TransactionRecord | null>(null);
   const [defaultGroupId, setDefaultGroupId] = useState<string | undefined>(undefined);
   const [defaultFriendId, setDefaultFriendId] = useState<string | undefined>(undefined);
+  const [defaultCreditCardId, setDefaultCreditCardId] = useState<string | undefined>(undefined);
+
+  const [editingJointTarget, setEditingJointTarget] = useState<{
+    account: JointAccountRecord;
+    entry: JointAccountEntryRecord;
+  } | null>(null);
 
   const [settleModalOpen, setSettleModalOpen] = useState(false);
   const [settlePrefill, setSettlePrefill] = useState<{
@@ -160,8 +184,19 @@ function AppShell() {
         projected.push(projectSharedExpenseForUser(exp, userEmailLower, uid));
       }
     }
-    return [...personal.personalTransactions, ...projected];
-  }, [personal.personalTransactions, shared.sharedExpensesByGroup, userEmailLower, uid]);
+    const jointProjected = projectJointEntriesForUser(
+      joint.jointEntriesByAccount,
+      userEmailLower,
+      uid
+    );
+    return [...personal.personalTransactions, ...projected, ...jointProjected];
+  }, [
+    personal.personalTransactions,
+    shared.sharedExpensesByGroup,
+    joint.jointEntriesByAccount,
+    userEmailLower,
+    uid,
+  ]);
 
   const friendBalances = useMemo(
     () => computeFriendBalances(transactions, personal.friends, groups, groupMembers),
@@ -213,12 +248,54 @@ function AppShell() {
     showToast,
   });
 
-  const openAddModal = (opts?: { groupId?: string; friendId?: string; tx?: TransactionRecord }) => {
-    setEditingTx(opts?.tx ?? null);
+  const openAddModal = (opts?: {
+    groupId?: string;
+    friendId?: string;
+    creditCardId?: string;
+    tx?: TransactionRecord;
+  }) => {
+    const tx = opts?.tx;
+    if (tx?.isJointSynced && tx.jointAccountId && tx.sourceJointEntryId) {
+      const account = joint.jointAccounts.find((a) => a.id === tx.jointAccountId);
+      const entry = (joint.jointEntriesByAccount[tx.jointAccountId] || []).find(
+        (e) => e.id === tx.sourceJointEntryId
+      );
+      if (account && entry) {
+        setEditingJointTarget({ account, entry });
+        return;
+      }
+      showToast('This joint account entry is no longer available.', 'error');
+      return;
+    }
+    setEditingTx(tx ?? null);
     setDefaultGroupId(opts?.groupId);
     setDefaultFriendId(opts?.friendId);
+    setDefaultCreditCardId(opts?.creditCardId);
     setTxModalOpen(true);
   };
+
+  const editingJointMemberOptions = useMemo<JointMemberOption[]>(() => {
+    if (!editingJointTarget || !uid) return [];
+    const members = joint.jointMembersByAccount[editingJointTarget.account.id] || [];
+    const opts: JointMemberOption[] = members.map((m) => ({
+      key: m.id,
+      memberId: m.uid || m.id,
+      name: m.name,
+      email: m.email,
+      isSelf:
+        Boolean(m.isSelf) || (Boolean(userEmailLower) && m.email.toLowerCase() === userEmailLower),
+    }));
+    if (!opts.some((o) => o.isSelf)) {
+      opts.unshift({
+        key: 'self',
+        memberId: uid,
+        name: selfName,
+        email: userEmailLower,
+        isSelf: true,
+      });
+    }
+    return opts;
+  }, [editingJointTarget, joint.jointMembersByAccount, uid, selfName, userEmailLower]);
 
   const openSettle = (prefill: {
     counterpartyId: string;
@@ -286,18 +363,20 @@ function AppShell() {
               onApproveAll={actions.handleApproveAllRecurringRules}
               onOpenRecurring={() => setActiveView('recurring')}
             />
-            <button
-              type="button"
-              onClick={() => openAddModal()}
-              className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>Add expense</span>
-            </button>
+            {activeView !== 'joint' && (
+              <button
+                type="button"
+                onClick={() => openAddModal()}
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add expense</span>
+              </button>
+            )}
           </div>
         </header>
 
-        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 max-w-[1280px] w-full mx-auto">
+        <main className="flex-1 px-4 sm:px-8 py-6 sm:py-8 pb-24 lg:pb-8 max-w-[1280px] w-full mx-auto">
           {personal.dataLoading ? (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
@@ -373,8 +452,11 @@ function AppShell() {
                   availableMonths={availableMonths}
                   onEdit={(tx) => openAddModal({ tx })}
                   onDelete={actions.handleDeleteTx}
+                  onDeleteMany={actions.handleDeleteManyTransactions}
                   onAddNew={() => openAddModal()}
                   customCategories={personal.customCategories}
+                  onImportStatement={actions.handleImportStatement}
+                  onRemoveStatementEntries={actions.handleRemoveStatementEntries}
                 />
               )}
 
@@ -394,6 +476,47 @@ function AppShell() {
                   onAddCategory={actions.handleAddCategory}
                   onRenameCategory={actions.handleRenameCategory}
                   onDeleteCategory={actions.handleDeleteCategory}
+                />
+              )}
+
+              {activeView === 'cards' && (
+                <CreditCardsView
+                  creditCards={personal.creditCards}
+                  payments={personal.creditCardPayments}
+                  transactions={transactions}
+                  currency={personal.settings.currency}
+                  onAddCard={actions.handleAddCreditCard}
+                  onUpdateCard={actions.handleUpdateCreditCard}
+                  onDeleteCard={actions.handleDeleteCreditCard}
+                  onRecordPayment={actions.handleRecordCardPayment}
+                  onDeletePayment={actions.handleDeleteCardPayment}
+                  onAddCardPurchase={(cardId) => openAddModal({ creditCardId: cardId })}
+                  onEditTransaction={(tx) => openAddModal({ tx })}
+                  onDeleteTransaction={actions.handleDeleteTx}
+                />
+              )}
+
+              {activeView === 'rds' && (
+                <RecurringDepositsView
+                  deposits={personal.recurringDeposits}
+                  customCategories={personal.customCategories}
+                  transactions={transactions}
+                  currency={personal.settings.currency}
+                  onSaveDeposit={actions.handleSaveRecurringDeposit}
+                  onDeleteDeposit={actions.handleDeleteRecurringDeposit}
+                />
+              )}
+
+              {activeView === 'categories' && (
+                <CategoriesView
+                  customCategories={personal.customCategories}
+                  transactions={transactions}
+                  currency={personal.settings.currency}
+                  onAddCategory={actions.handleAddCategory}
+                  onRenameCategory={actions.handleRenameCategory}
+                  onDeleteCategory={actions.handleDeleteCategory}
+                  onRestoreBuiltInCategories={actions.handleRestoreBuiltInCategories}
+                  onNavigateToTransactions={() => setActiveView('transactions')}
                 />
               )}
 
@@ -449,6 +572,7 @@ function AppShell() {
                   onUpdateAccount={actions.handleUpdateJointAccount}
                   onDeleteAccount={actions.handleDeleteJointAccount}
                   onAddMember={actions.handleAddJointMember}
+                  onLinkMemberEmail={actions.handleLinkJointMemberEmail}
                   onRemoveMember={actions.handleRemoveJointMember}
                   onSaveEntry={actions.handleSaveJointEntry}
                   onDeleteEntry={actions.handleDeleteJointEntry}
@@ -482,6 +606,7 @@ function AppShell() {
           setEditingTx(null);
           setDefaultGroupId(undefined);
           setDefaultFriendId(undefined);
+          setDefaultCreditCardId(undefined);
         }}
         onSave={actions.handleSaveTransaction}
         currency={personal.settings.currency}
@@ -492,10 +617,19 @@ function AppShell() {
         editingTx={editingTx}
         defaultGroupId={defaultGroupId}
         defaultFriendId={defaultFriendId}
+        defaultPaymentMode={defaultCreditCardId ? 'credit_card' : undefined}
+        defaultCreditCardId={defaultCreditCardId}
         customCategories={personal.customCategories}
         onAddCategory={actions.handleAddCategory}
         onRenameCategory={actions.handleRenameCategory}
         onDeleteCategory={actions.handleDeleteCategory}
+        creditCards={personal.creditCards}
+        onAddCreditCard={actions.handleAddCreditCard}
+        onDeleteCreditCard={actions.handleDeleteCreditCard}
+        onOpenManageCategories={() => {
+          setTxModalOpen(false);
+          setActiveView('categories');
+        }}
       />
 
       <SettleUpModal
@@ -510,10 +644,80 @@ function AppShell() {
         prefill={settlePrefill}
       />
 
+      {editingJointTarget && (
+        <JointEntryModal
+          open={Boolean(editingJointTarget)}
+          account={editingJointTarget.account}
+          initialType={editingJointTarget.entry.type}
+          editingEntry={editingJointTarget.entry}
+          memberOptions={editingJointMemberOptions}
+          currency={personal.settings.currency}
+          customCategories={personal.customCategories}
+          onAddCategory={actions.handleAddCategory}
+          onRenameCategory={actions.handleRenameCategory}
+          onDeleteCategory={actions.handleDeleteCategory}
+          onOpenManageCategories={() => {
+            setEditingJointTarget(null);
+            setActiveView('categories');
+          }}
+          onSave={actions.handleSaveJointEntry}
+          onClose={() => setEditingJointTarget(null)}
+        />
+      )}
+
+      <nav
+        aria-label="Mobile navigation"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-xs border-t border-slate-200 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {(
+            [
+              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              { id: 'transactions', label: 'Ledger', icon: ListOrdered },
+              { id: 'budgets', label: 'Budgets', icon: PieChart },
+              { id: 'joint', label: 'Joint', icon: Landmark },
+            ] as const
+          ).map((item) => {
+            const Icon = item.icon;
+            const isActive = activeView === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveView(item.id)}
+                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  isActive ? 'text-[#0D6E5C]' : 'text-slate-500 hover:text-slate-900'
+                }`}
+              >
+                <Icon className="w-5 h-5" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              activeView === 'cards' ||
+              activeView === 'rds' ||
+              activeView === 'categories' ||
+              activeView === 'recurring' ||
+              activeView === 'groups' ||
+              activeView === 'friends'
+                ? 'text-[#0D6E5C]'
+                : 'text-slate-500 hover:text-slate-900'
+            }`}
+          >
+            <Menu className="w-5 h-5" />
+            <span>More</span>
+          </button>
+        </div>
+      </nav>
+
       {toast && (
         <div
           role={toast.tone === 'error' ? 'alert' : 'status'}
-          className={`fixed bottom-5 right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md flex items-center gap-3 ${
+          className={`fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md flex items-center gap-3 ${
             toast.tone === 'error' ? 'bg-red-700' : 'bg-slate-900'
           }`}
         >
@@ -543,6 +747,8 @@ function AppShell() {
           )}
         </div>
       )}
+
+      <OfflineIndicator />
     </div>
   );
 }

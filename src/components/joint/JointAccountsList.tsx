@@ -92,21 +92,38 @@ export function JointAccountsList({
                   >
                     {formatCurrency(summary.currentBalance, currency)}
                   </p>
+                  {summary.totalOwedToMembers > 0.005 && (
+                    <p className="text-xs font-medium text-amber-800 mt-1">
+                      Owed to members: {formatCurrency(summary.totalOwedToMembers, currency)}
+                    </p>
+                  )}
                 </div>
 
-                <div className="pt-3 border-t border-slate-100 grid grid-cols-2 gap-3 text-xs">
+                <div
+                  className={`pt-3 border-t border-slate-100 grid gap-3 text-xs ${
+                    summary.totalWithdrawals > 0 ? 'grid-cols-3' : 'grid-cols-2'
+                  }`}
+                >
                   <div>
-                    <p className="text-slate-500">Deposits (all-time)</p>
+                    <p className="text-slate-500">Deposits</p>
                     <p className="font-mono font-tabular font-medium text-[#0D6E5C] mt-0.5">
                       +{formatCurrency(summary.totalDeposits, currency)}
                     </p>
                   </div>
                   <div>
-                    <p className="text-slate-500">Spending (all-time)</p>
+                    <p className="text-slate-500">Spending</p>
                     <p className="font-mono font-tabular font-medium text-slate-900 mt-0.5">
                       {formatCurrency(summary.totalExpenses, currency)}
                     </p>
                   </div>
+                  {summary.totalWithdrawals > 0 && (
+                    <div>
+                      <p className="text-slate-500">Withdrawals</p>
+                      <p className="font-mono font-tabular font-medium text-slate-700 mt-0.5">
+                        {formatCurrency(summary.totalWithdrawals, currency)}
+                      </p>
+                    </div>
+                  )}
                 </div>
               </button>
             );

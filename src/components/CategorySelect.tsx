@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, Plus, Search, X } from 'lucide-react';
+import { ChevronDown, ExternalLink, Plus, Search, X } from 'lucide-react';
 import type { CustomCategoryKind, CustomCategoryRecord } from '../types';
 import {
   formatCategoryPath,
@@ -8,7 +8,12 @@ import {
   splitCategoryPath,
   validateCategoryName,
 } from '../lib/validation';
-import { buildCategoryTree, filterCategoryTree } from './categories/categoryTree';
+import {
+  buildCategoryTree,
+  filterCategoryTree,
+  getActiveCustomCategories,
+  getVisibleBuiltInOptions,
+} from './categories/categoryTree';
 import { CategoryGroupRow } from './categories/CategoryGroupRow';
 
 interface CategorySelectProps {
@@ -25,6 +30,7 @@ interface CategorySelectProps {
   disabled?: boolean;
   hiddenOptions?: string[];
   compact?: boolean;
+  onOpenManageCategories?: () => void;
 }
 
 export function CategorySelect({
@@ -41,6 +47,7 @@ export function CategorySelect({
   disabled = false,
   hiddenOptions,
   compact = false,
+  onOpenManageCategories,
 }: CategorySelectProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -63,6 +70,16 @@ export function CategorySelect({
   const hiddenSet = useMemo(
     () => new Set((hiddenOptions || []).map((h) => h.trim().toLowerCase())),
     [hiddenOptions]
+  );
+
+  const activeCustom = useMemo(
+    () => getActiveCustomCategories(matchingCustom),
+    [matchingCustom]
+  );
+
+  const visibleBuiltInOptions = useMemo(
+    () => getVisibleBuiltInOptions(builtInOptions, matchingCustom, kind),
+    [builtInOptions, matchingCustom, kind]
   );
 
   const categoryTree = useMemo(
@@ -156,7 +173,7 @@ export function CategorySelect({
       setError(err);
       return;
     }
-    const dup = matchingCustom.find((c) => c.name.toLowerCase() === fullPath.toLowerCase());
+    const dup = activeCustom.find((c) => c.name.toLowerCase() === fullPath.toLowerCase());
     if (dup) {
       setNewSubName('');
       setAddingSubFor(null);
@@ -277,6 +294,20 @@ export function CategorySelect({
                 Category:Subcategory
               </h3>
               <div className="flex items-center gap-1 shrink-0">
+                {onOpenManageCategories && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPickerOpen(false);
+                      onOpenManageCategories();
+                    }}
+                    title="Open dedicated Categories tab for full management"
+                    aria-label="Open dedicated Categories tab"
+                    className="p-1.5 rounded-lg hover:bg-white/15 transition-colors cursor-pointer text-white/90 hover:text-white"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => {
@@ -380,14 +411,19 @@ export function CategorySelect({
               ) : (
                 filteredTree.map((node) => {
                   const key = node.parent.toLowerCase();
+                  const fallback =
+                    visibleBuiltInOptions.find((b) => b.toLowerCase() !== key) ||
+                    categoryTree.find((n) => n.parent.toLowerCase() !== key)?.parent ||
+                    'Other';
                   return (
                     <CategoryGroupRow
                       key={node.parent}
                       node={node}
+                      kind={kind}
                       value={value}
                       isExpanded={searchQuery.trim().length > 0 || expandedParents.has(key)}
                       isParentSelectable={!hiddenSet.has(key) || value.toLowerCase() === key}
-                      fallbackCategory={builtInOptions[0] || 'Other'}
+                      fallbackCategory={fallback}
                       editingRecordId={editingRecordId}
                       editDraft={editDraft}
                       addingSub={addingSubFor === node.parent}
@@ -423,6 +459,23 @@ export function CategorySelect({
                 })
               )}
             </div>
+
+            {onOpenManageCategories && (
+              <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs">
+                <span className="text-slate-500">Need full edit/delete options?</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPickerOpen(false);
+                    onOpenManageCategories();
+                  }}
+                  className="font-semibold text-[#0D6E5C] hover:text-[#0A5748] hover:underline cursor-pointer inline-flex items-center gap-1"
+                >
+                  <span>Open Categories tab</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

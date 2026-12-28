@@ -4,11 +4,14 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { QUERY_LIMITS } from '../lib/constants';
 import type {
   BudgetRecord,
+  CreditCardPaymentRecord,
+  CreditCardRecord,
   CustomCategoryRecord,
   FriendRecord,
   GroupMemberRecord,
   GroupRecord,
   QuickPresetRecord,
+  RecurringDepositRecord,
   TransactionRecord,
   UserSettings,
 } from '../types';
@@ -37,6 +40,9 @@ export function usePersonalData(
   const [legacyGroupMembers, setLegacyGroupMembers] = useState<Record<string, GroupMemberRecord[]>>({});
   const [friends, setFriends] = useState<FriendRecord[]>([]);
   const [customCategories, setCustomCategories] = useState<CustomCategoryRecord[]>([]);
+  const [creditCards, setCreditCards] = useState<CreditCardRecord[]>([]);
+  const [creditCardPayments, setCreditCardPayments] = useState<CreditCardPaymentRecord[]>([]);
+  const [recurringDeposits, setRecurringDeposits] = useState<RecurringDepositRecord[]>([]);
   const [quickPresets, setQuickPresets] = useState<QuickPresetRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
   const [truncated, setTruncated] = useState<Record<string, TruncationItem>>({});
@@ -61,6 +67,9 @@ export function usePersonalData(
       setLegacyGroupMembers({});
       setFriends([]);
       setCustomCategories([]);
+      setCreditCards([]);
+      setCreditCardPayments([]);
+      setRecurringDeposits([]);
       setQuickPresets([]);
       setTruncated({});
       setDataLoading(false);
@@ -171,6 +180,68 @@ export function usePersonalData(
       (err) => reportError(OperationType.LIST, presetPath, err)
     );
 
+    const cardPath = `users/${uid}/creditCards`;
+    const unsubCreditCards = onSnapshot(
+      query(collection(db, cardPath), where('ownerId', '==', uid), limit(QUERY_LIMITS.creditCards)),
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CreditCardRecord, 'id'>),
+        }));
+        items.sort((a, b) => a.name.localeCompare(b.name));
+        setCreditCards(items);
+        markTruncated('creditCards', 'Saved credit cards', QUERY_LIMITS.creditCards, snap.size);
+      },
+      (err) => reportError(OperationType.LIST, cardPath, err)
+    );
+
+    const cardPaymentPath = `users/${uid}/creditCardPayments`;
+    const unsubCardPayments = onSnapshot(
+      query(
+        collection(db, cardPaymentPath),
+        where('ownerId', '==', uid),
+        limit(QUERY_LIMITS.creditCardPayments)
+      ),
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<CreditCardPaymentRecord, 'id'>),
+        }));
+        setCreditCardPayments(items);
+        markTruncated(
+          'creditCardPayments',
+          'Credit card payments',
+          QUERY_LIMITS.creditCardPayments,
+          snap.size
+        );
+      },
+      (err) => reportError(OperationType.LIST, cardPaymentPath, err)
+    );
+
+    const rdPath = `users/${uid}/recurringDeposits`;
+    const unsubRecurringDeposits = onSnapshot(
+      query(
+        collection(db, rdPath),
+        where('ownerId', '==', uid),
+        limit(QUERY_LIMITS.recurringDeposits)
+      ),
+      (snap) => {
+        const items = snap.docs.map((d) => ({
+          id: d.id,
+          ...(d.data() as Omit<RecurringDepositRecord, 'id'>),
+        }));
+        items.sort((a, b) => a.endDate.localeCompare(b.endDate) || a.name.localeCompare(b.name));
+        setRecurringDeposits(items);
+        markTruncated(
+          'recurringDeposits',
+          'Recurring deposits',
+          QUERY_LIMITS.recurringDeposits,
+          snap.size
+        );
+      },
+      (err) => reportError(OperationType.LIST, rdPath, err)
+    );
+
     return () => {
       unsubSettings();
       unsubTx();
@@ -179,6 +250,9 @@ export function usePersonalData(
       unsubFriends();
       unsubCategories();
       unsubPresets();
+      unsubCreditCards();
+      unsubCardPayments();
+      unsubRecurringDeposits();
     };
   }, [authReady, uid, onError]);
 
@@ -232,6 +306,9 @@ export function usePersonalData(
     legacyGroupMembers,
     friends,
     customCategories,
+    creditCards,
+    creditCardPayments,
+    recurringDeposits,
     quickPresets,
     dataLoading,
     truncatedItems: Object.values(truncated),

@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { X } from 'lucide-react';
 import type {
+  CreditCardRecord,
   CurrencyCode,
   CustomCategoryKind,
   CustomCategoryRecord,
   FriendRecord,
   GroupMemberRecord,
   GroupRecord,
+  PaymentMode,
   RecurringFrequency,
   SplitEntry,
   SplitMethod,
@@ -32,6 +34,7 @@ import {
   type SplitParticipant,
 } from './transactions/SplitExpenseSection';
 import { RecurringToggleSection } from './transactions/RecurringToggleSection';
+import { PaymentModeSection } from './transactions/PaymentModeSection';
 
 interface AddTransactionModalProps {
   open: boolean;
@@ -50,10 +53,16 @@ interface AddTransactionModalProps {
   defaultGroupId?: string;
   defaultFriendId?: string;
   defaultMode?: 'expense' | 'income';
+  defaultPaymentMode?: PaymentMode;
+  defaultCreditCardId?: string;
   customCategories: CustomCategoryRecord[];
   onAddCategory: (name: string, kind: CustomCategoryKind) => Promise<CustomCategoryRecord>;
   onRenameCategory: (category: CustomCategoryRecord, newName: string) => Promise<string>;
   onDeleteCategory: (category: CustomCategoryRecord) => Promise<void>;
+  creditCards: CreditCardRecord[];
+  onAddCreditCard: (name: string) => Promise<CreditCardRecord>;
+  onDeleteCreditCard: (card: CreditCardRecord) => Promise<void>;
+  onOpenManageCategories?: () => void;
 }
 
 export function AddTransactionModal({
@@ -69,10 +78,16 @@ export function AddTransactionModal({
   defaultGroupId,
   defaultFriendId,
   defaultMode = 'expense',
+  defaultPaymentMode,
+  defaultCreditCardId,
   customCategories,
   onAddCategory,
   onRenameCategory,
   onDeleteCategory,
+  creditCards,
+  onAddCreditCard,
+  onDeleteCreditCard,
+  onOpenManageCategories,
 }: AddTransactionModalProps) {
   const [txType, setTxType] = useState<'expense' | 'income'>(defaultMode);
   const [title, setTitle] = useState('');
@@ -80,6 +95,9 @@ export function AddTransactionModal({
   const [category, setCategory] = useState<TransactionCategory>('Dining');
   const [date, setDate] = useState(todayIsoDate());
   const [notes, setNotes] = useState('');
+  const [paymentMode, setPaymentMode] = useState<PaymentMode>('none');
+  const [creditCardId, setCreditCardId] = useState('');
+  const [creditCardName, setCreditCardName] = useState('');
 
   // Shared split state
   const [isShared, setIsShared] = useState(false);
@@ -107,6 +125,9 @@ export function AddTransactionModal({
       setCategory(editingTx.category);
       setDate(editingTx.date);
       setNotes(editingTx.notes);
+      setPaymentMode(editingTx.paymentMode || 'none');
+      setCreditCardId(editingTx.creditCardId || '');
+      setCreditCardName(editingTx.creditCardName || '');
       setIsShared(editingTx.isShared);
       setSelectedGroupId(editingTx.groupId || '');
       setSplitMethod(
@@ -141,6 +162,12 @@ export function AddTransactionModal({
     setCategory(defaultMode === 'income' ? 'Salary' : 'Dining');
     setDate(todayIsoDate());
     setNotes('');
+    const matchedCard = defaultCreditCardId
+      ? creditCards.find((c) => c.id === defaultCreditCardId)
+      : undefined;
+    setPaymentMode(defaultPaymentMode ?? (matchedCard ? 'credit_card' : 'none'));
+    setCreditCardId(matchedCard?.id || '');
+    setCreditCardName(matchedCard?.name || '');
     setIsShared(Boolean(defaultGroupId || defaultFriendId));
     setSelectedGroupId(defaultGroupId || '');
     setSplitMethod('equal');
@@ -158,7 +185,17 @@ export function AddTransactionModal({
     setPercentages({});
     setMakeRecurring(false);
     setRecurringFreq('monthly');
-  }, [open, editingTx, defaultGroupId, defaultFriendId, defaultMode, groupMembers]);
+  }, [
+    open,
+    editingTx,
+    defaultGroupId,
+    defaultFriendId,
+    defaultMode,
+    defaultPaymentMode,
+    defaultCreditCardId,
+    // Intentionally omit creditCards and groupMembers so adding a card inline never resets form inputs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  ]);
 
   const availableParticipants = useMemo<SplitParticipant[]>(() => {
     if (selectedGroupId && groupMembers[selectedGroupId]) {
@@ -273,6 +310,9 @@ export function AddTransactionModal({
     if (nextType === 'income') {
       setIsShared(false);
       setCategory(INCOME_CATEGORIES[0]);
+      setPaymentMode('none');
+      setCreditCardId('');
+      setCreditCardName('');
     } else {
       setCategory(EXPENSE_CATEGORIES[2]);
     }
@@ -288,6 +328,11 @@ export function AddTransactionModal({
     }
     if (amountNum <= 0 || amountNum > MAX_AMOUNT) {
       setError(`Amount must be between 0.01 and ${MAX_AMOUNT.toLocaleString()}.`);
+      return;
+    }
+
+    if (txType === 'expense' && paymentMode === 'credit_card' && !creditCardId) {
+      setError('Please select or add a credit card.');
       return;
     }
 
@@ -345,6 +390,9 @@ export function AddTransactionModal({
       settlementCounterpartyName: '',
       settlementCounterpartyEmail: '',
       settlementDirection: 'none',
+      paymentMode: txType === 'expense' ? paymentMode : 'none',
+      creditCardId: txType === 'expense' && paymentMode === 'credit_card' ? creditCardId : '',
+      creditCardName: txType === 'expense' && paymentMode === 'credit_card' ? creditCardName : '',
     };
 
     setSaving(true);
@@ -464,9 +512,26 @@ export function AddTransactionModal({
                 onAddCategory={onAddCategory}
                 onRenameCategory={onRenameCategory}
                 onDeleteCategory={onDeleteCategory}
+                onOpenManageCategories={onOpenManageCategories}
               />
             </div>
           </div>
+
+          {txType === 'expense' && (
+            <PaymentModeSection
+              paymentMode={paymentMode}
+              creditCardId={creditCardId}
+              creditCardName={creditCardName}
+              creditCards={creditCards}
+              onChangePaymentMode={setPaymentMode}
+              onSelectCreditCard={(id, name) => {
+                setCreditCardId(id);
+                setCreditCardName(name);
+              }}
+              onAddCreditCard={onAddCreditCard}
+              onDeleteCreditCard={onDeleteCreditCard}
+            />
+          )}
 
           {txType === 'expense' && (
             <SplitExpenseSection

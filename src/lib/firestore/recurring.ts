@@ -22,7 +22,14 @@ import type {
   RecurringRuleRecord,
   RecurringTargetType,
 } from '../../types';
-import { advanceRecurringDate, clampText, makeSafeId, roundMoney } from '../validation';
+import {
+  advanceRecurringDate,
+  clampText,
+  JOINT_POOL_MEMBER_ID,
+  JOINT_POOL_MEMBER_NAME,
+  makeSafeId,
+  roundMoney,
+} from '../validation';
 import { normalizeEmail } from './helpers';
 
 export interface RecurringRuleInput {
@@ -142,23 +149,24 @@ function addRecurringOccurrenceToBatch(
   if (rule.targetType === 'joint' && rule.targetAccountId) {
     const entryId = `jrtx_${rule.id}_${dueDate}`.slice(0, MAX_ID_LENGTH);
     if (existingJointEntryIds.has(entryId)) return false;
-    batch.set(doc(db, 'jointAccounts', rule.targetAccountId, 'entries', entryId), {
-      accountId: rule.targetAccountId,
-      accountName: clampText(rule.targetAccountName || 'Joint Account', MAX_NAME_LENGTH),
-      createdByUid: user.uid,
-      createdByEmail: creatorEmail,
-      type: rule.type === 'income' ? 'deposit' : 'expense',
-      title: cleanTitle,
-      amount: safeAmount,
-      category: rule.category,
-      date: dueDate,
-      notes: noteText,
-      memberId: user.uid,
-      memberName: clampText(selfName, MAX_NAME_LENGTH) || 'Member',
-      memberEmail: creatorEmail,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+      const isDeposit = rule.type === 'income';
+      batch.set(doc(db, 'jointAccounts', rule.targetAccountId, 'entries', entryId), {
+        accountId: rule.targetAccountId,
+        accountName: clampText(rule.targetAccountName || 'Joint Account', MAX_NAME_LENGTH),
+        createdByUid: user.uid,
+        createdByEmail: creatorEmail,
+        type: isDeposit ? 'deposit' : 'expense',
+        title: cleanTitle,
+        amount: safeAmount,
+        category: rule.category,
+        date: dueDate,
+        notes: noteText,
+        memberId: isDeposit ? user.uid : JOINT_POOL_MEMBER_ID,
+        memberName: isDeposit ? clampText(selfName, MAX_NAME_LENGTH) || 'Member' : JOINT_POOL_MEMBER_NAME,
+        memberEmail: isDeposit ? creatorEmail : '',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
     existingJointEntryIds.add(entryId);
     return true;
   }

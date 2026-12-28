@@ -21,7 +21,7 @@ import {
 } from '../constants';
 import type { GroupCategory, GroupMemberRecord } from '../../types';
 import { clampText, makeSafeId, roundMoney } from '../validation';
-import { normalizeEmail } from './helpers';
+import { isEmailLike, normalizeEmail, normalizeInviteMemberInput } from './helpers';
 import type { TransactionInput } from './transactions';
 
 export { normalizeEmail };
@@ -42,11 +42,11 @@ export async function createSharedGroupWithMembers(
   const creatorName = clampText(user.displayName || creatorEmail.split('@')[0] || 'You', MAX_NAME_LENGTH);
   const path = `sharedGroups/${groupId}`;
 
+  const normalizedMembers = input.members.map((m) => normalizeInviteMemberInput(m.name, m.email));
   const memberEmailsSet = new Set<string>([creatorEmail]);
-  for (const m of input.members) {
-    const cleanEmail = normalizeEmail(m.email);
-    if (cleanEmail && cleanEmail.includes('@')) {
-      memberEmailsSet.add(cleanEmail);
+  for (const m of normalizedMembers) {
+    if (m.email && isEmailLike(m.email)) {
+      memberEmailsSet.add(m.email);
     }
   }
   const memberEmails = Array.from(memberEmailsSet).slice(0, MAX_MEMBER_EMAILS);
@@ -76,15 +76,13 @@ export async function createSharedGroupWithMembers(
       updatedAt: serverTimestamp(),
     });
 
-    for (const m of input.members) {
-      const cleanName = clampText(m.name, MAX_NAME_LENGTH);
-      const cleanEmail = normalizeEmail(m.email);
-      if (!cleanName || cleanEmail === creatorEmail) continue;
+    for (const m of normalizedMembers) {
+      if (!m.name || m.email === creatorEmail) continue;
       const mId = makeSafeId('smem');
       batch.set(doc(db, 'sharedGroups', groupId, 'members', mId), {
         groupId,
-        name: cleanName,
-        email: cleanEmail,
+        name: m.name,
+        email: m.email,
         uid: '',
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -105,11 +103,14 @@ export async function addSharedGroupMember(
   currentMemberEmails: string[]
 ): Promise<string> {
   const memberId = makeSafeId('smem');
-  const cleanEmail = normalizeEmail(email);
+  const normalized = normalizeInviteMemberInput(name, email);
+  const cleanEmail = normalized.email;
+  const cleanName = normalized.name || 'Member';
+  const existingEmailsLower = new Set(currentMemberEmails.map((e) => normalizeEmail(e)));
   const path = `sharedGroups/${groupId}/members/${memberId}`;
   try {
-    if (cleanEmail && cleanEmail.includes('@') && !currentMemberEmails.includes(cleanEmail)) {
-      if (currentMemberEmails.length >= MAX_MEMBER_EMAILS) {
+    if (cleanEmail && isEmailLike(cleanEmail) && !existingEmailsLower.has(cleanEmail)) {
+      if (existingEmailsLower.size >= MAX_MEMBER_EMAILS) {
         throw new Error(`A shared group can include at most ${MAX_MEMBER_EMAILS} invited email addresses.`);
       }
       await updateDoc(doc(db, 'sharedGroups', groupId), {
@@ -120,7 +121,7 @@ export async function addSharedGroupMember(
 
     await setDoc(doc(db, 'sharedGroups', groupId, 'members', memberId), {
       groupId,
-      name: clampText(name, MAX_NAME_LENGTH) || 'Member',
+      name: cleanName,
       email: cleanEmail,
       uid: '',
       createdAt: serverTimestamp(),

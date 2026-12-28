@@ -62,6 +62,7 @@ export function RecurringView({
   onDeleteCategory,
 }: RecurringViewProps) {
   const [freqFilter, setFreqFilter] = useState<FrequencyFilter>('all');
+  const [targetFilter, setTargetFilter] = useState<'all' | RecurringTargetType>('all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editingRule, setEditingRule] = useState<RecurringRuleRecord | null>(null);
 
@@ -84,9 +85,12 @@ export function RecurringView({
   const today = todayIsoDate();
 
   const stats = useMemo(() => {
-    let monthlyExpenseEq = 0;
-    let annualExpenseEq = 0;
-    let monthlyIncomeEq = 0;
+    let personalMonthlyExpenseEq = 0;
+    let personalAnnualExpenseEq = 0;
+    let personalMonthlyIncomeEq = 0;
+    let jointMonthlyExpenseEq = 0;
+    let jointAnnualExpenseEq = 0;
+    let jointMonthlyIncomeEq = 0;
     let activeCount = 0;
     let pausedCount = 0;
     let pendingCount = 0;
@@ -95,28 +99,54 @@ export function RecurringView({
       if (r.enabled) {
         activeCount += 1;
         if (r.nextDueDate && r.nextDueDate <= today) pendingCount += 1;
+        const isJoint = r.targetType === 'joint';
         if (r.type === 'expense') {
-          monthlyExpenseEq += recurringMonthlyEquivalent(r.amount, r.frequency);
-          annualExpenseEq += recurringAnnualEquivalent(r.amount, r.frequency);
+          if (isJoint) {
+            jointMonthlyExpenseEq += recurringMonthlyEquivalent(r.amount, r.frequency);
+            jointAnnualExpenseEq += recurringAnnualEquivalent(r.amount, r.frequency);
+          } else {
+            personalMonthlyExpenseEq += recurringMonthlyEquivalent(r.amount, r.frequency);
+            personalAnnualExpenseEq += recurringAnnualEquivalent(r.amount, r.frequency);
+          }
         } else {
-          monthlyIncomeEq += recurringMonthlyEquivalent(r.amount, r.frequency);
+          if (isJoint) {
+            jointMonthlyIncomeEq += recurringMonthlyEquivalent(r.amount, r.frequency);
+          } else {
+            personalMonthlyIncomeEq += recurringMonthlyEquivalent(r.amount, r.frequency);
+          }
         }
       } else {
         pausedCount += 1;
       }
     }
 
-    return { monthlyExpenseEq, annualExpenseEq, monthlyIncomeEq, activeCount, pausedCount, pendingCount };
+    return {
+      personalMonthlyExpenseEq,
+      personalAnnualExpenseEq,
+      personalMonthlyIncomeEq,
+      jointMonthlyExpenseEq,
+      jointAnnualExpenseEq,
+      jointMonthlyIncomeEq,
+      hasJointRules: rules.some((r) => r.targetType === 'joint'),
+      activeCount,
+      pausedCount,
+      pendingCount,
+    };
   }, [rules, today]);
 
   const filteredRules = useMemo(() => {
     return rules
-      .filter((r) => freqFilter === 'all' || r.frequency === freqFilter)
+      .filter((r) => {
+        if (freqFilter !== 'all' && r.frequency !== freqFilter) return false;
+        if (targetFilter === 'joint' && r.targetType !== 'joint') return false;
+        if (targetFilter === 'personal' && r.targetType === 'joint') return false;
+        return true;
+      })
       .sort((a, b) => {
         if (a.enabled !== b.enabled) return a.enabled ? -1 : 1;
         return a.nextDueDate < b.nextDueDate ? -1 : a.nextDueDate > b.nextDueDate ? 1 : 0;
       });
-  }, [rules, freqFilter]);
+  }, [rules, freqFilter, targetFilter]);
 
   const openCreateModal = () => {
     const todayStr = todayIsoDate();
@@ -249,24 +279,28 @@ export function RecurringView({
       {/* 3-card Summary Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500 mb-1.5">Monthly recurring spend</p>
+          <p className="text-xs text-slate-500 mb-1.5">Personal monthly recurring</p>
           <p className="font-mono text-2xl font-semibold font-tabular text-slate-900">
-            {formatCurrency(stats.monthlyExpenseEq, currency)}
+            {formatCurrency(stats.personalMonthlyExpenseEq, currency)}
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
-            {stats.monthlyIncomeEq > 0
-              ? `Recurring income +${formatCurrency(stats.monthlyIncomeEq, currency)}/mo`
-              : 'Averaged across active schedules'}
+            {stats.personalMonthlyIncomeEq > 0
+              ? `Income +${formatCurrency(stats.personalMonthlyIncomeEq, currency)}/mo`
+              : 'Personal ledger only'}
+            {stats.jointMonthlyExpenseEq > 0 &&
+              ` · Joint ${formatCurrency(stats.jointMonthlyExpenseEq, currency)}/mo`}
           </p>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500 mb-1.5">Annualized recurring cost</p>
+          <p className="text-xs text-slate-500 mb-1.5">Personal annualized cost</p>
           <p className="font-mono text-2xl font-semibold font-tabular text-slate-900">
-            {formatCurrency(stats.annualExpenseEq, currency)}
+            {formatCurrency(stats.personalAnnualExpenseEq, currency)}
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
-            Includes quarterly, half-yearly &amp; yearly bills
+            {stats.jointAnnualExpenseEq > 0
+              ? `Joint accounts (separate): ${formatCurrency(stats.jointAnnualExpenseEq, currency)}/yr`
+              : 'Includes quarterly, half-yearly & yearly bills'}
           </p>
         </div>
 
@@ -285,32 +319,59 @@ export function RecurringView({
         </div>
       </div>
 
-      {/* Frequency Filter Tabs */}
+      {/* Frequency & Target Filter Tabs */}
       {rules.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 rounded-lg w-fit">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'daily', label: 'Daily' },
-              { id: 'monthly', label: 'Monthly' },
-              { id: 'quarterly', label: 'Quarterly' },
-              { id: 'half_yearly', label: 'Half-yearly' },
-              { id: 'yearly', label: 'Yearly' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setFreqFilter(tab.id)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                freqFilter === tab.id
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/60 rounded-lg w-fit">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'daily', label: 'Daily' },
+                { id: 'monthly', label: 'Monthly' },
+                { id: 'quarterly', label: 'Quarterly' },
+                { id: 'half_yearly', label: 'Half-yearly' },
+                { id: 'yearly', label: 'Yearly' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFreqFilter(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  freqFilter === tab.id
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          {stats.hasJointRules && (
+            <div className="flex items-center gap-1 p-1 bg-slate-200/60 rounded-lg w-fit">
+              {(
+                [
+                  { id: 'all', label: 'All ledgers' },
+                  { id: 'personal', label: 'Personal' },
+                  { id: 'joint', label: 'Joint' },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setTargetFilter(tab.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    targetFilter === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

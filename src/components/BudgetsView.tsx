@@ -9,14 +9,19 @@ import type {
   TransactionRecord,
   UserSettings,
 } from '../types';
-import { EXPENSE_CATEGORIES, mergeCategories } from '../lib/validation';
+import { EXPENSE_CATEGORIES, mergeCategories, splitCategoryPath } from '../lib/validation';
 import {
   computeBudgetStatuses,
   computeCashFlow,
+  computeCategoryBreakdown,
   formatCurrency,
   formatMonthLabel,
 } from '../lib/accounting';
 import { CategorySelect } from './CategorySelect';
+import {
+  getActiveCustomCategories,
+  getVisibleBuiltInOptions,
+} from './categories/categoryTree';
 
 interface BudgetsViewProps {
   budgets: BudgetRecord[];
@@ -86,8 +91,10 @@ export function BudgetsView({
   const allExpenseCategories = useMemo(
     () =>
       mergeCategories(
-        EXPENSE_CATEGORIES,
-        customCategories.filter((c) => c.kind === 'expense').map((c) => c.name)
+        getVisibleBuiltInOptions(EXPENSE_CATEGORIES, customCategories, 'expense'),
+        getActiveCustomCategories(customCategories)
+          .filter((c) => c.kind === 'expense')
+          .map((c) => c.name)
       ),
     [customCategories]
   );
@@ -102,12 +109,24 @@ export function BudgetsView({
     return allExpenseCategories.filter((c) => !used.has(c.toLowerCase()));
   }, [allExpenseCategories, usedCategories]);
 
-  const openAdd = () => {
-    const firstOpen = availableCategories[0] || 'Other';
+  const unbudgetedCategories = useMemo(() => {
+    const budgetedParents = new Set(
+      budgets.map((b) => splitCategoryPath(b.category).parent.toLowerCase())
+    );
+    return computeCategoryBreakdown(transactions, selectedMonth).filter(
+      (item) => item.amount > 0 && !budgetedParents.has(item.category.toLowerCase())
+    );
+  }, [budgets, transactions, selectedMonth]);
+
+  const openAdd = (presetCategory?: ExpenseCategory) => {
+    const firstOpen = presetCategory || availableCategories[0] || 'Other';
     setEditing(null);
     setCategory(firstOpen);
     setLimitStr('');
     setFormOpen(true);
+    if (presetCategory) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const openEdit = (b: BudgetRecord) => {
@@ -161,7 +180,7 @@ export function BudgetsView({
 
         <button
           type="button"
-          onClick={openAdd}
+          onClick={() => openAdd()}
           className="inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
         >
           <Plus className="w-4 h-4" />
@@ -313,7 +332,7 @@ export function BudgetsView({
             </p>
             <button
               type="button"
-              onClick={openAdd}
+              onClick={() => openAdd()}
               className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-[#0D6E5C] hover:bg-[#0A5748] rounded-lg cursor-pointer"
             >
               <Plus className="w-4 h-4" />
@@ -399,6 +418,41 @@ export function BudgetsView({
           })
         )}
       </div>
+
+      {unbudgetedCategories.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div>
+            <h3 className="font-display text-sm font-semibold text-slate-900">
+              Unbudgeted spending in {formatMonthLabel(selectedMonth)}
+            </h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Add a monthly cap for categories you are already spending on.
+            </p>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {unbudgetedCategories.map((item) => (
+              <div
+                key={item.category}
+                className="py-2.5 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0">
+                  <p className="text-sm font-medium text-slate-900 truncate">{item.category}</p>
+                  <p className="text-xs font-mono font-tabular text-slate-500">
+                    {formatCurrency(item.amount, currency)} spent
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openAdd(item.category)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#0D6E5C] bg-[#ECF5F3] hover:bg-[#dceee9] rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Set cap
+                </button>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
     </div>
   );
 }

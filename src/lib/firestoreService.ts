@@ -8,7 +8,9 @@ export {
   createTransaction,
   deleteFriend,
   deleteTransaction,
+  deleteTransactionsBatch,
   ensureUserProfile,
+  importStatementTransactions,
   saveUserSettings,
   updateTransaction,
   type TransactionInput,
@@ -19,8 +21,21 @@ export { deleteBudget, upsertBudget } from './firestore/budgets';
 export {
   createCustomCategory,
   deleteCustomCategory,
+  getBuiltInTombstoneId,
+  hideBuiltInCategory,
+  renameBuiltInCategory,
   renameCustomCategory,
+  restoreBuiltInCategories,
 } from './firestore/categories';
+
+export {
+  createCreditCard,
+  createCreditCardPayment,
+  deleteCreditCard,
+  deleteCreditCardPayment,
+  updateCreditCard,
+  type CreditCardPaymentInput,
+} from './firestore/creditCards';
 
 export {
   createRecurringRule,
@@ -31,6 +46,13 @@ export {
   updateRecurringRule,
   type RecurringRuleInput,
 } from './firestore/recurring';
+
+export {
+  createRecurringDeposit,
+  deleteRecurringDeposit,
+  updateRecurringDeposit,
+  type RecurringDepositInput,
+} from './firestore/recurringDeposits';
 
 export {
   createQuickPreset,
@@ -57,6 +79,7 @@ export {
   createJointAccountWithMembers,
   deleteJointAccount,
   deleteJointAccountEntry,
+  linkJointAccountMemberEmail,
   removeJointAccountMember,
   syncJointMemberUidIfNeeded,
   updateJointAccount,

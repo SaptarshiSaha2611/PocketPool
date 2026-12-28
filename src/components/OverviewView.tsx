@@ -18,6 +18,7 @@ import {
   computeBudgetStatuses,
   computeCashFlow,
   computeCategoryBreakdown,
+  computeJointAccountSummary,
   formatCurrency,
   formatDisplayDate,
   formatMonthLabel,
@@ -142,21 +143,17 @@ export function OverviewView({
     let monthExpenses = 0;
     let monthWithdrawals = 0;
     for (const acc of jointAccounts) {
-      balance += acc.openingBalance || 0;
-      const entries = jointEntriesByAccount[acc.id] || [];
-      for (const e of entries) {
-        const inMonth = e.date.startsWith(selectedMonth);
-        if (e.type === 'deposit') {
-          balance += e.amount;
-          if (inMonth) monthDeposits += e.amount;
-        } else if (e.type === 'expense') {
-          balance -= e.amount;
-          if (inMonth) monthExpenses += e.amount;
-        } else if (e.type === 'withdrawal') {
-          balance -= e.amount;
-          if (inMonth) monthWithdrawals += e.amount;
-        }
-      }
+      const s = computeJointAccountSummary(
+        acc,
+        [],
+        jointEntriesByAccount[acc.id] || [],
+        selectedMonth,
+        ''
+      );
+      balance += s.currentBalance;
+      monthDeposits += s.monthDeposits;
+      monthExpenses += s.monthExpenses;
+      monthWithdrawals += s.monthWithdrawals;
     }
     return { balance, monthDeposits, monthExpenses, monthWithdrawals };
   }, [jointAccounts, jointEntriesByAccount, selectedMonth]);
@@ -233,7 +230,7 @@ export function OverviewView({
             ))}
           </select>
           <span className="text-xs text-slate-500 hidden sm:inline">
-            Personal share reconciled with shared group IOUs
+            Personal ledger only · Joint accounts are tracked separately
           </span>
         </div>
       </div>
@@ -250,6 +247,8 @@ export function OverviewView({
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
             Cash outflow {formatCurrency(cashFlow.cashOut, currency)}
+            {cashFlow.jointExtraPaid > 0 &&
+              ` · incl. ${formatCurrency(cashFlow.jointExtraPaid, currency)} joint extra`}
           </p>
         </div>
 
@@ -265,15 +264,30 @@ export function OverviewView({
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
             Income {formatCurrency(cashFlow.incomeTotal, currency)}
-            {cashFlow.reimbursementsReceived > 0 &&
-              ` · +${formatCurrency(cashFlow.reimbursementsReceived, currency)} settled`}
+            {cashFlow.reimbursementsReceived > cashFlow.jointReimbursed &&
+              ` · +${formatCurrency(cashFlow.reimbursementsReceived - cashFlow.jointReimbursed, currency)} settled`}
+            {cashFlow.jointReimbursed > 0 &&
+              ` · +${formatCurrency(cashFlow.jointReimbursed, currency)} joint reimbursed`}
           </p>
         </div>
       </div>
 
-      {/* Joint Accounts Snapshot */}
+      {/* Joint Accounts Snapshot (separate pooled ledger) */}
       {jointAccounts.length > 0 && (
-        <section className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <section className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] font-medium text-slate-500">
+              Separate pooled ledger · Not included in personal spending or net cash flow
+            </p>
+            <button
+              type="button"
+              onClick={() => onNavigate('joint')}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#0D6E5C] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Open joint accounts</span>
+              <ArrowUpRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
           <div className="flex flex-wrap items-center gap-6 sm:gap-10">
             <div>
               <p className="text-xs text-slate-500 mb-0.5">
@@ -290,27 +304,26 @@ export function OverviewView({
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 mb-0.5">Pooled deposits (month)</p>
+              <p className="text-xs text-slate-500 mb-0.5">Pooled deposits ({formatMonthLabel(selectedMonth)})</p>
               <p className="font-mono text-base font-semibold font-tabular text-[#0D6E5C]">
                 +{formatCurrency(jointTotals.monthDeposits, currency)}
               </p>
             </div>
             <div>
-              <p className="text-xs text-slate-500 mb-0.5">Joint spending (month)</p>
+              <p className="text-xs text-slate-500 mb-0.5">Joint spending ({formatMonthLabel(selectedMonth)})</p>
               <p className="font-mono text-base font-semibold font-tabular text-slate-900">
                 {formatCurrency(jointTotals.monthExpenses, currency)}
               </p>
             </div>
+            {jointTotals.monthWithdrawals > 0 && (
+              <div>
+                <p className="text-xs text-slate-500 mb-0.5">Withdrawals ({formatMonthLabel(selectedMonth)})</p>
+                <p className="font-mono text-base font-semibold font-tabular text-slate-700">
+                  {formatCurrency(jointTotals.monthWithdrawals, currency)}
+                </p>
+              </div>
+            )}
           </div>
-
-          <button
-            type="button"
-            onClick={() => onNavigate('joint')}
-            className="inline-flex items-center gap-1 text-xs font-medium text-[#0D6E5C] hover:underline whitespace-nowrap shrink-0 cursor-pointer self-start sm:self-center"
-          >
-            <span>Open joint accounts</span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </button>
         </section>
       )}
 
@@ -320,7 +333,7 @@ export function OverviewView({
         currency={currency}
         expenseLabel="Expense"
         incomeLabel="Income"
-        defaultPeriod="this_year"
+        defaultPeriod="this_month"
         contextLabel="Personal share"
       />
 
@@ -518,8 +531,14 @@ export function OverviewView({
                   <td className="py-3 px-6">
                     <p className="font-medium text-slate-900">{tx.title}</p>
                     <p className="text-xs text-slate-500 mt-0.5">
-                      {tx.type === 'settlement' ? 'Settlement' : tx.category}
-                      {tx.isShared && tx.type === 'expense' && (
+                      {tx.isJointSynced
+                        ? tx.settlementDirection === 'received_from_them'
+                          ? `Joint reimbursement · ${tx.groupName || 'Joint Account'}`
+                          : `Joint extra · ${tx.groupName || 'Joint Account'}`
+                        : tx.type === 'settlement'
+                          ? 'Settlement'
+                          : tx.category}
+                      {!tx.isJointSynced && tx.isShared && tx.type === 'expense' && (
                         <>
                           <span aria-hidden="true"> · </span>
                           <span>{tx.groupName || 'Shared'}</span>
@@ -532,10 +551,14 @@ export function OverviewView({
                   </td>
                   <td
                     className={`py-3 px-4 text-right font-mono font-tabular whitespace-nowrap ${
-                      tx.type === 'income' ? 'text-[#0D6E5C] font-medium' : 'text-slate-700'
+                      tx.type === 'income' ||
+                      (tx.isJointSynced && tx.settlementDirection === 'received_from_them')
+                        ? 'text-[#0D6E5C] font-medium'
+                        : 'text-slate-700'
                     }`}
                   >
-                    {tx.type === 'income'
+                    {tx.type === 'income' ||
+                    (tx.isJointSynced && tx.settlementDirection === 'received_from_them')
                       ? `+${formatCurrency(tx.amount, currency)}`
                       : formatCurrency(tx.amount, currency)}
                   </td>

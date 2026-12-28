@@ -4,55 +4,78 @@ import {
   addGroupMember,
   addJointAccountMember,
   addSharedGroupMember,
+  createCreditCard,
+  createCreditCardPayment,
   createCustomCategory,
   createFriend,
   createJointAccountEntry,
   createJointAccountWithMembers,
   createQuickPreset,
+  createRecurringDeposit,
   createRecurringRule,
   createSharedExpense,
   createSharedGroupWithMembers,
   createTransaction,
   deleteBudget,
+  deleteCreditCard,
+  deleteCreditCardPayment,
   deleteCustomCategory,
   deleteFriend,
   deleteGroup,
   deleteJointAccountEntry,
   deleteQuickPreset,
+  deleteRecurringDeposit,
   deleteRecurringRule,
   deleteSharedExpense,
+  getBuiltInTombstoneId,
+  hideBuiltInCategory,
+  linkJointAccountMemberEmail,
   deleteTransaction,
+  deleteTransactionsBatch,
+  importStatementTransactions,
   loadSampleLedger,
   migrateLegacyGroupToShared,
   postSingleRecurringOccurrence,
   removeGroupMember,
   removeJointAccountMember,
   removeSharedGroupMember,
+  renameBuiltInCategory,
   renameCustomCategory,
+  restoreBuiltInCategories,
   saveUserSettings,
   skipRecurringOccurrence,
   toggleRecurringRule,
+  updateCreditCard,
   updateJointAccount,
   updateJointAccountEntry,
   updateQuickPreset,
+  updateRecurringDeposit,
   updateRecurringRule,
   updateSharedExpense,
   updateTransaction,
   upsertBudget,
+  type CreditCardPaymentInput,
   type JointAccountEntryInput,
   type QuickPresetInput,
+  type RecurringDepositInput,
   type RecurringRuleInput,
   type TransactionInput,
 } from '../lib/firestoreService';
+import type { StatementImportEntry } from '../data/iciciStatementDec2026';
 import { formatCurrency } from '../lib/accounting';
 import {
   advanceRecurringDate,
+  JOINT_POOL_MEMBER_ID,
+  JOINT_POOL_MEMBER_NAME,
   recurringFrequencyLabel,
   todayIsoDate,
 } from '../lib/validation';
 import { getUserErrorMessage } from '../lib/errors';
+import { isVirtualBuiltInRecord } from '../components/categories/categoryTree';
 import type {
   BudgetRecord,
+  CreditCardPaymentRecord,
+  CreditCardRecord,
   CurrencyCode,
   CustomCategoryKind,
   CustomCategoryRecord,
@@ -66,6 +89,7 @@ import type {
   JointAccountMemberRecord,
   JointAccountRecord,
   QuickPresetRecord,
+  RecurringDepositRecord,
   RecurringFrequency,
   RecurringRuleRecord,
   TransactionRecord,
@@ -199,7 +223,10 @@ export function useLedgerActions({
   const handleDeleteTx = async (tx: TransactionRecord) => {
     if (!uid) return;
     try {
-      if (tx.isCollaborative && tx.groupId) {
+      if (tx.isJointSynced && tx.jointAccountId && tx.sourceJointEntryId) {
+        await deleteJointAccountEntry(tx.jointAccountId, tx.sourceJointEntryId);
+        showToast('Joint account entry deleted');
+      } else if (tx.isCollaborative && tx.groupId) {
         await deleteSharedExpense(tx.groupId, tx.id);
         showToast('Shared entry deleted');
       } else {
@@ -208,6 +235,72 @@ export function useLedgerActions({
       }
     } catch (err) {
       reportToastError(err, 'Could not delete entry.');
+    }
+  };
+
+  const handleDeleteManyTransactions = async (
+    txs: TransactionRecord[],
+    onProgress?: (deleted: number, total: number) => void
+  ): Promise<number> => {
+    if (!uid || txs.length === 0) return 0;
+    try {
+      const personalIds: string[] = [];
+      const sharedTxs: TransactionRecord[] = [];
+      const jointTxs: TransactionRecord[] = [];
+      for (const tx of txs) {
+        if (tx.isJointSynced && tx.jointAccountId && tx.sourceJointEntryId) {
+          jointTxs.push(tx);
+        } else if (tx.isCollaborative && tx.groupId) {
+          sharedTxs.push(tx);
+        } else {
+          personalIds.push(tx.id);
+        }
+      }
+
+      let removed = 0;
+      if (personalIds.length > 0) {
+        removed += await deleteTransactionsBatch(uid, personalIds, (done) =>
+          onProgress?.(done, txs.length)
+        );
+      }
+      for (const stx of sharedTxs) {
+        if (stx.groupId) {
+          await deleteSharedExpense(stx.groupId, stx.id);
+          removed += 1;
+          onProgress?.(removed, txs.length);
+        }
+      }
+      for (const jtx of jointTxs) {
+        if (jtx.jointAccountId && jtx.sourceJointEntryId) {
+          await deleteJointAccountEntry(jtx.jointAccountId, jtx.sourceJointEntryId);
+          removed += 1;
+          onProgress?.(removed, txs.length);
+        }
+      }
+      showToast(removed === 1 ? 'Deleted 1 entry' : `Deleted ${removed} entries`);
+      return removed;
+    } catch (err) {
+      reportToastError(err, 'Could not delete selected entries.');
+      throw err;
+    }
+  };
+
+  const handleRemoveStatementEntries = async (
+    txIds: string[],
+    onProgress?: (deleted: number, total: number) => void
+  ): Promise<number> => {
+    if (!uid || txIds.length === 0) return 0;
+    try {
+      const removed = await deleteTransactionsBatch(uid, txIds, onProgress);
+      showToast(
+        removed === 1
+          ? 'Removed 1 imported entry'
+          : `Removed ${removed} imported entries`
+      );
+      return removed;
+    } catch (err) {
+      reportToastError(err, 'Could not remove imported entries.');
+      throw err;
     }
   };
 
@@ -419,10 +512,33 @@ export function useLedgerActions({
   const handleAddJointMember = async (accountId: string, name: string, email: string) => {
     try {
       const acc = jointAccounts.find((a) => a.id === accountId);
-      await addJointAccountMember(accountId, name, email, acc?.memberEmails || []);
-      showToast(`${name} invited to joint account`);
+      const added = await addJointAccountMember(accountId, name, email, acc?.memberEmails || []);
+      showToast(
+        added.email
+          ? `${added.name} (${added.email}) invited with live access`
+          : `${added.name} added (no email — add email to share live access)`
+      );
     } catch (err) {
       reportToastError(err, 'Could not invite member.');
+      throw err;
+    }
+  };
+
+  const handleLinkJointMemberEmail = async (
+    account: JointAccountRecord,
+    member: JointAccountMemberRecord,
+    email: string
+  ) => {
+    try {
+      const linkedEmail = await linkJointAccountMemberEmail(
+        account.id,
+        member,
+        email,
+        account.memberEmails || []
+      );
+      showToast(`Shared "${account.name}" with ${linkedEmail}`);
+    } catch (err) {
+      reportToastError(err, 'Could not enable sharing for member.');
       throw err;
     }
   };
@@ -497,6 +613,15 @@ export function useLedgerActions({
 
   const handleAddCategory = async (name: string, kind: CustomCategoryKind) => {
     if (!uid) throw new Error('Sign in required.');
+    const cleanLower = name.trim().toLowerCase();
+    const hiddenTombstone = customCategories.find(
+      (c) => c.hidden && c.kind === kind && c.name.trim().toLowerCase() === cleanLower
+    );
+    if (hiddenTombstone) {
+      await restoreBuiltInCategories(uid, [hiddenTombstone]);
+      showToast(`Restored "${hiddenTombstone.name}" category`);
+      return { id: hiddenTombstone.id, ownerId: uid, name: hiddenTombstone.name, kind };
+    }
     const created = await createCustomCategory(uid, name, kind);
     showToast(`Added "${created.name}" category`);
     return created;
@@ -504,23 +629,61 @@ export function useLedgerActions({
 
   const handleRenameCategory = async (category: CustomCategoryRecord, newName: string) => {
     if (!uid) throw new Error('Sign in required.');
-    const updated = await renameCustomCategory(
-      uid,
-      category,
-      newName,
-      personalTransactions,
-      budgets,
-      recurringRules,
-      customCategories
-    );
+    const updated = isVirtualBuiltInRecord(category)
+      ? await renameBuiltInCategory(
+          uid,
+          category.name,
+          category.kind,
+          newName,
+          personalTransactions,
+          budgets,
+          recurringRules,
+          customCategories
+        )
+      : await renameCustomCategory(
+          uid,
+          category,
+          newName,
+          personalTransactions,
+          budgets,
+          recurringRules,
+          customCategories
+        );
     showToast(`Renamed category to "${updated}"`);
     return updated;
   };
 
-  const handleDeleteCategory = async (category: CustomCategoryRecord) => {
+  const handleDeleteCategory = async (
+    category: CustomCategoryRecord,
+    childCategoryIds: string[] = []
+  ) => {
     if (!uid) throw new Error('Sign in required.');
-    await deleteCustomCategory(uid, category.id);
+    if (isVirtualBuiltInRecord(category)) {
+      const tombstoneId = getBuiltInTombstoneId(category.kind, category.name);
+      const existingTombstone = customCategories.find((c) => c.id === tombstoneId);
+      await hideBuiltInCategory(
+        uid,
+        category.name,
+        category.kind,
+        existingTombstone,
+        childCategoryIds
+      );
+    } else {
+      await deleteCustomCategory(uid, category.id, childCategoryIds);
+    }
     showToast(`Removed "${category.name}" category`);
+  };
+
+  const handleRestoreBuiltInCategories = async (kind: CustomCategoryKind) => {
+    if (!uid) throw new Error('Sign in required.');
+    const tombstones = customCategories.filter((c) => c.hidden && c.kind === kind);
+    if (tombstones.length === 0) return;
+    await restoreBuiltInCategories(uid, tombstones);
+    showToast(
+      tombstones.length === 1
+        ? `Restored 1 default ${kind} category`
+        : `Restored ${tombstones.length} default ${kind} categories`
+    );
   };
 
   const collectExistingIds = () => {
@@ -690,18 +853,19 @@ export function useLedgerActions({
           );
           return;
         }
+        const isDeposit = preset.type === 'income';
         const entryId = await createJointAccountEntry(user, {
           accountId: account.id,
           accountName: account.name,
-          type: preset.type === 'income' ? 'deposit' : 'expense',
+          type: isDeposit ? 'deposit' : 'expense',
           title: preset.title,
           amount: preset.amount,
           category: preset.category,
           date: today,
           notes: preset.notes,
-          memberId: user.uid,
-          memberName: selfName,
-          memberEmail: userEmailLower,
+          memberId: isDeposit ? user.uid : JOINT_POOL_MEMBER_ID,
+          memberName: isDeposit ? selfName : JOINT_POOL_MEMBER_NAME,
+          memberEmail: isDeposit ? userEmailLower : '',
         });
         showToast(
           `Added ${preset.title} (${formatted}) to ${account.name}`,
@@ -750,6 +914,25 @@ export function useLedgerActions({
     }
   };
 
+  const handleImportStatement = async (
+    entries: StatementImportEntry[],
+    onProgress: (written: number, total: number) => void
+  ) => {
+    if (!uid) throw new Error('Please sign in first.');
+    const existingIds = new Set(personalTransactions.map((t) => t.id));
+    const result = await importStatementTransactions(uid, selfName, entries, existingIds, onProgress);
+    if (result.imported > 0) {
+      showToast(
+        result.skipped > 0
+          ? `Imported ${result.imported} entries (${result.skipped} already existed)`
+          : `Imported ${result.imported} statement entries`
+      );
+    } else {
+      showToast('All selected entries were already imported');
+    }
+    return result;
+  };
+
   const handleLoadSample = async () => {
     if (!user) return;
     setLoadingSample(true);
@@ -763,6 +946,101 @@ export function useLedgerActions({
     }
   };
 
+  const handleAddCreditCard = async (
+    name: string,
+    statementDay?: number
+  ): Promise<CreditCardRecord> => {
+    if (!uid) throw new Error('Please sign in first.');
+    try {
+      const created = await createCreditCard(uid, name, statementDay);
+      showToast(`Added card "${created.name}"`);
+      return created;
+    } catch (err) {
+      reportToastError(err, 'Could not add credit card.');
+      throw err;
+    }
+  };
+
+  const handleUpdateCreditCard = async (
+    cardId: string,
+    updates: { name: string; statementDay?: number }
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in first.');
+    try {
+      await updateCreditCard(uid, cardId, updates);
+      showToast(`Updated "${updates.name}"`);
+    } catch (err) {
+      reportToastError(err, 'Could not update credit card.');
+      throw err;
+    }
+  };
+
+  const handleDeleteCreditCard = async (card: CreditCardRecord): Promise<void> => {
+    if (!uid) return;
+    try {
+      await deleteCreditCard(uid, card.id);
+      showToast(`Removed card "${card.name}"`);
+    } catch (err) {
+      reportToastError(err, 'Could not remove credit card.');
+      throw err;
+    }
+  };
+
+  const handleRecordCardPayment = async (
+    input: CreditCardPaymentInput
+  ): Promise<CreditCardPaymentRecord> => {
+    if (!uid) throw new Error('Please sign in first.');
+    try {
+      const created = await createCreditCardPayment(uid, input);
+      showToast(`Recorded ${formatCurrency(created.amount, settings.currency)} payment for ${created.cardName}`);
+      return created;
+    } catch (err) {
+      reportToastError(err, 'Could not record card payment.');
+      throw err;
+    }
+  };
+
+  const handleDeleteCardPayment = async (payment: CreditCardPaymentRecord): Promise<void> => {
+    if (!uid) return;
+    try {
+      await deleteCreditCardPayment(uid, payment.id);
+      showToast(`Removed ${formatCurrency(payment.amount, settings.currency)} payment`);
+    } catch (err) {
+      reportToastError(err, 'Could not remove card payment.');
+      throw err;
+    }
+  };
+
+  const handleSaveRecurringDeposit = async (
+    input: RecurringDepositInput,
+    editId?: string
+  ): Promise<void> => {
+    if (!uid) throw new Error('Please sign in first.');
+    try {
+      if (editId) {
+        await updateRecurringDeposit(uid, editId, input);
+        showToast(`Updated RD "${input.name}"`);
+      } else {
+        await createRecurringDeposit(uid, input);
+        showToast(`Saved RD "${input.name}"`);
+      }
+    } catch (err) {
+      reportToastError(err, 'Could not save RD.');
+      throw err;
+    }
+  };
+
+  const handleDeleteRecurringDeposit = async (rd: RecurringDepositRecord): Promise<void> => {
+    if (!uid) return;
+    try {
+      await deleteRecurringDeposit(uid, rd.id);
+      showToast(`Removed RD "${rd.name}"`);
+    } catch (err) {
+      reportToastError(err, 'Could not remove RD.');
+      throw err;
+    }
+  };
+
   return {
     busyRecurringRuleId,
     approvingAllRecurring,
@@ -770,6 +1048,8 @@ export function useLedgerActions({
     loadingSample,
     handleSaveTransaction,
     handleDeleteTx,
+    handleDeleteManyTransactions,
+    handleRemoveStatementEntries,
     handleChangeCurrency,
     handleUpdateIncomeGoal,
     handleSaveBudget,
@@ -785,12 +1065,14 @@ export function useLedgerActions({
     handleUpdateJointAccount,
     handleDeleteJointAccount,
     handleAddJointMember,
+    handleLinkJointMemberEmail,
     handleRemoveJointMember,
     handleSaveJointEntry,
     handleDeleteJointEntry,
     handleAddCategory,
     handleRenameCategory,
     handleDeleteCategory,
+    handleRestoreBuiltInCategories,
     handleCreateRecurringRule,
     handleUpdateRecurringRule,
     handleToggleRecurringRule,
@@ -802,6 +1084,14 @@ export function useLedgerActions({
     handleUpdateQuickPreset,
     handleDeleteQuickPreset,
     handleRunQuickPreset,
+    handleImportStatement,
     handleLoadSample,
+    handleAddCreditCard,
+    handleUpdateCreditCard,
+    handleDeleteCreditCard,
+    handleRecordCardPayment,
+    handleDeleteCardPayment,
+    handleSaveRecurringDeposit,
+    handleDeleteRecurringDeposit,
   };
 }

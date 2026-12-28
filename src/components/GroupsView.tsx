@@ -104,7 +104,7 @@ export function GroupsView({
         description: gDesc.trim(),
         defaultSplit: 'equal',
         simplifyDebts: true,
-        members: gMembers.filter((m) => m.name.trim()),
+        members: gMembers.filter((m) => m.name.trim() || m.email.trim()),
       });
       setCreateOpen(false);
       setGName('');

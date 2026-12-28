@@ -1,4 +1,4 @@
-import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, getDoc, serverTimestamp, setDoc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { MAX_AMOUNT, MAX_CATEGORY_LENGTH } from '../constants';
 import type { BudgetRecord, ExpenseCategory } from '../../types';
@@ -14,15 +14,17 @@ export async function upsertBudget(
   const cleanCategory = clampText(category, MAX_CATEGORY_LENGTH) || 'Other';
   const id = existingBudget ? existingBudget.id : `budget_${makeSafeCategorySlug(cleanCategory)}`;
   const path = `users/${userId}/budgets/${id}`;
+  const ref = doc(db, 'users', userId, 'budgets', id);
   try {
-    if (existingBudget) {
-      await updateDoc(doc(db, 'users', userId, 'budgets', id), {
+    const exists = existingBudget ? true : (await getDoc(ref)).exists();
+    if (exists) {
+      await updateDoc(ref, {
         category: cleanCategory,
         monthlyLimit: safeLimit,
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'users', userId, 'budgets', id), {
+      await setDoc(ref, {
         ownerId: userId,
         category: cleanCategory,
         monthlyLimit: safeLimit,
