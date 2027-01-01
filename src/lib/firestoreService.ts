@@ -71,6 +71,7 @@ export {
   removeSharedGroupMember,
   syncMemberUidIfNeeded,
   updateSharedExpense,
+  updateSharedGroup,
 } from './firestore/sharedGroups';
 
 export {
@@ -88,10 +89,20 @@ export {
 } from './firestore/jointAccounts';
 
 export {
+  createJointAccountCategory,
+  deleteJointAccountCategory,
+  hideBuiltInJointCategory,
+  renameBuiltInJointCategory,
+  renameJointAccountCategory,
+  restoreBuiltInJointCategories,
+} from './firestore/jointAccountCategories';
+
+export {
   addGroupMember,
   deleteGroup,
   migrateLegacyGroupToShared,
   removeGroupMember,
+  updateGroup,
 } from './legacyGroups';
 
 export { loadSampleLedger } from '../data/sampleLedger';

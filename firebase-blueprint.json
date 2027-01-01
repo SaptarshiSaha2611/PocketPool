@@ -734,9 +734,45 @@
         "updatedAt"
       ]
     },
+    "JointAccountCategory": {
+      "title": "JointAccountCategory",
+      "description": "Shared custom expense or income category scoped strictly to a single collaborative joint account.",
+      "type": "object",
+      "properties": {
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^<>]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["expense", "income"]
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Optional tombstone flag hiding a built-in category for this joint account only."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["accountId", "name", "kind", "createdAt", "updatedAt"]
+    },
     "RecurringRule": {
       "title": "RecurringRule",
-      "description": "Automatic recurring expense or income schedule supporting daily, monthly, quarterly, half-yearly, and yearly posting.",
+      "description": "Automatic recurring expense or income schedule supporting daily, weekly, monthly, quarterly, half-yearly, and yearly posting.",
       "type": "object",
       "properties": {
         "ownerId": {
@@ -765,7 +801,7 @@
         },
         "frequency": {
           "type": "string",
-          "enum": ["daily", "monthly", "quarterly", "half_yearly", "yearly"]
+          "enum": ["daily", "weekly", "monthly", "quarterly", "half_yearly", "yearly"]
         },
         "billingDay": {
           "type": "number"
@@ -976,6 +1012,11 @@
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "depositType": {
+          "type": "string",
+          "enum": ["rd", "fd", "sip", "stock"],
+          "description": "Investment type: recurring deposit ('rd'), fixed deposit ('fd'), SIP ('sip'), or share market ('stock'). Defaults to 'rd' when omitted."
+        },
         "name": {
           "type": "string",
           "minLength": 1,
@@ -1007,6 +1048,40 @@
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "currentValue": {
+          "type": "number",
+          "description": "Optional current market value for tracking unrealized gain/loss on share market holdings and live-tracked SIPs."
+        },
+        "marketSymbol": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9._^\\-]+$",
+          "description": "Optional AMFI scheme code (SIP) or ticker symbol (e.g. TCS.NS) for fetching live prices."
+        },
+        "units": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000000,
+          "description": "Optional number of mutual fund units or shares held."
+        },
+        "lastMarketPrice": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 10000000,
+          "description": "Optional latest fetched share price or NAV per unit."
+        },
+        "lastPriceUpdatedAt": {
+          "type": "string",
+          "maxLength": 40,
+          "pattern": "^[0-9A-Za-zT:._\\-+ ]+$",
+          "description": "Optional date or timestamp of the most recent market price refresh."
+        },
+        "priceCurrency": {
+          "type": "string",
+          "maxLength": 8,
+          "pattern": "^[A-Z]{3,8}$",
+          "description": "Optional ISO currency code of the fetched market quote (e.g. INR, USD)."
         },
         "notes": {
           "type": "string",
@@ -1088,6 +1163,10 @@
     "/jointAccounts/{accountId}/entries/{entryId}": {
       "schema": { "$ref": "#/entities/JointAccountEntry" },
       "description": "Deposits, joint expenses, and withdrawals recorded against a shared joint account."
+    },
+    "/jointAccounts/{accountId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/JointAccountCategory" },
+      "description": "Custom categories shared strictly among verified members of a specific joint account."
     },
     "/users/{userId}/recurringRules/{ruleId}": {
       "schema": { "$ref": "#/entities/RecurringRule" },

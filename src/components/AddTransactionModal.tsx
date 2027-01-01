@@ -31,6 +31,7 @@ import type { TransactionInput } from '../lib/firestoreService';
 import { CategorySelect } from './CategorySelect';
 import {
   SplitExpenseSection,
+  type QuickSplitPreset,
   type SplitParticipant,
 } from './transactions/SplitExpenseSection';
 import { RecurringToggleSection } from './transactions/RecurringToggleSection';
@@ -107,6 +108,7 @@ export function AddTransactionModal({
   const [includedIds, setIncludedIds] = useState<string[]>(['self']);
   const [exactAmounts, setExactAmounts] = useState<Record<string, string>>({});
   const [percentages, setPercentages] = useState<Record<string, string>>({});
+  const [fullOwedMode, setFullOwedMode] = useState<'none' | 'you_owed_full' | 'other_owed_full'>('none');
 
   // Recurring schedule state (for new non-shared entries)
   const [makeRecurring, setMakeRecurring] = useState(false);
@@ -130,22 +132,43 @@ export function AddTransactionModal({
       setCreditCardName(editingTx.creditCardName || '');
       setIsShared(editingTx.isShared);
       setSelectedGroupId(editingTx.groupId || '');
+      setFullOwedMode('none');
       setSplitMethod(
         editingTx.splitMethod === 'exact' || editingTx.splitMethod === 'percentage'
           ? editingTx.splitMethod
           : 'equal'
       );
-      setPaidByMemberId(editingTx.paidByMemberId || 'self');
+      const editGroupMems = editingTx.groupId ? groupMembers[editingTx.groupId] || [] : [];
+      const resolveEditMemberKey = (rawId: string, rawEmail?: string, isSelf?: boolean) => {
+        if (isSelf || rawId === 'self') return 'self';
+        const emailLower = (rawEmail || (rawId.includes('@') ? rawId : '')).trim().toLowerCase();
+        const matched = editGroupMems.find(
+          (m) =>
+            m.id === rawId ||
+            (emailLower && (m.email || '').trim().toLowerCase() === emailLower)
+        );
+        return matched ? (matched.isSelf ? 'self' : matched.id) : rawId;
+      };
+      setPaidByMemberId(
+        resolveEditMemberKey(
+          editingTx.paidByMemberId || 'self',
+          editingTx.paidByMemberEmail,
+          editingTx.paidByMemberId === 'self'
+        )
+      );
       if (editingTx.splits.length > 0) {
-        setIncludedIds(editingTx.splits.map((s) => (s.isSelf ? 'self' : s.memberId)));
+        const resolvedKeys = editingTx.splits.map((s) =>
+          resolveEditMemberKey(s.memberId, s.memberEmail, s.isSelf)
+        );
+        setIncludedIds(resolvedKeys);
         const ex: Record<string, string> = {};
         const pct: Record<string, string> = {};
-        for (const s of editingTx.splits) {
-          const key = s.isSelf ? 'self' : s.memberId;
+        editingTx.splits.forEach((s, idx) => {
+          const key = resolvedKeys[idx];
           ex[key] = String(s.amount);
           pct[key] =
             editingTx.amount > 0 ? String(roundMoney((s.amount / editingTx.amount) * 100)) : '0';
-        }
+        });
         setExactAmounts(ex);
         setPercentages(pct);
       } else {
@@ -170,7 +193,9 @@ export function AddTransactionModal({
     setCreditCardName(matchedCard?.name || '');
     setIsShared(Boolean(defaultGroupId || defaultFriendId));
     setSelectedGroupId(defaultGroupId || '');
-    setSplitMethod('equal');
+    const defGroup = defaultGroupId ? groups.find((g) => g.id === defaultGroupId) : undefined;
+    setSplitMethod(defGroup?.defaultSplit || 'equal');
+    setFullOwedMode('none');
     setPaidByMemberId('self');
     if (defaultGroupId) {
       const mems = groupMembers[defaultGroupId] || [];
@@ -199,13 +224,8 @@ export function AddTransactionModal({
 
   const availableParticipants = useMemo<SplitParticipant[]>(() => {
     if (selectedGroupId && groupMembers[selectedGroupId]) {
-      const groupObj = groups.find((g) => g.id === selectedGroupId);
       return groupMembers[selectedGroupId].map((m) => ({
-        memberId: m.isSelf
-          ? 'self'
-          : groupObj?.isCollaborative && m.email
-            ? m.email.trim().toLowerCase()
-            : m.id,
+        memberId: m.isSelf ? 'self' : m.id,
         memberName: m.isSelf ? selfName : m.name,
         memberEmail: (m.email || '').trim().toLowerCase(),
         isSelf: m.isSelf,
@@ -220,7 +240,7 @@ export function AddTransactionModal({
         isSelf: false,
       })),
     ];
-  }, [selectedGroupId, groupMembers, groups, friends, selfName]);
+  }, [selectedGroupId, groupMembers, friends, selfName]);
 
   const activeParticipants = useMemo(
     () => availableParticipants.filter((p) => includedIds.includes(p.memberId)).slice(0, MAX_SPLITS),
@@ -240,6 +260,22 @@ export function AddTransactionModal({
       return distributeEqualSplits(amountNum, activeParticipants);
     }
     if (splitMethod === 'exact') {
+      if (fullOwedMode === 'you_owed_full' && activeParticipants.length === 2) {
+        return activeParticipants.map((p) => ({
+          memberId: p.memberId,
+          memberName: p.memberName,
+          isSelf: p.isSelf,
+          amount: p.isSelf ? 0 : amountNum,
+        }));
+      }
+      if (fullOwedMode === 'other_owed_full' && activeParticipants.length === 2) {
+        return activeParticipants.map((p) => ({
+          memberId: p.memberId,
+          memberName: p.memberName,
+          isSelf: p.isSelf,
+          amount: p.isSelf ? amountNum : 0,
+        }));
+      }
       return activeParticipants.map((p) => ({
         memberId: p.memberId,
         memberName: p.memberName,
@@ -254,7 +290,7 @@ export function AddTransactionModal({
         percent: Math.max(0, parseFloat(percentages[p.memberId] || '0') || 0),
       }))
     );
-  }, [txType, isShared, amountNum, activeParticipants, splitMethod, exactAmounts, percentages]);
+  }, [txType, isShared, amountNum, activeParticipants, splitMethod, exactAmounts, percentages, fullOwedMode]);
 
   const previewPersonalShare = useMemo(() => {
     if (txType === 'income') return 0;
@@ -275,6 +311,9 @@ export function AddTransactionModal({
   const handleGroupChange = (newGroupId: string) => {
     setSelectedGroupId(newGroupId);
     setPaidByMemberId('self');
+    setFullOwedMode('none');
+    const grp = newGroupId ? groups.find((g) => g.id === newGroupId) : undefined;
+    if (grp?.defaultSplit) setSplitMethod(grp.defaultSplit);
     if (newGroupId && groupMembers[newGroupId]) {
       setIncludedIds(
         groupMembers[newGroupId].map((m) => (m.isSelf ? 'self' : m.id)).slice(0, MAX_SPLITS)
@@ -284,7 +323,31 @@ export function AddTransactionModal({
     }
   };
 
+  const handleApplyQuickSplit = (preset: QuickSplitPreset, otherMemberId: string) => {
+    setIncludedIds(['self', otherMemberId]);
+    if (preset === 'you_paid_equal') {
+      setPaidByMemberId('self');
+      setSplitMethod('equal');
+      setFullOwedMode('none');
+    } else if (preset === 'you_owed_full') {
+      setPaidByMemberId('self');
+      setSplitMethod('exact');
+      setFullOwedMode('you_owed_full');
+      setExactAmounts({ self: '0', [otherMemberId]: String(amountNum || '') });
+    } else if (preset === 'other_paid_equal') {
+      setPaidByMemberId(otherMemberId);
+      setSplitMethod('equal');
+      setFullOwedMode('none');
+    } else if (preset === 'other_owed_full') {
+      setPaidByMemberId(otherMemberId);
+      setSplitMethod('exact');
+      setFullOwedMode('other_owed_full');
+      setExactAmounts({ self: String(amountNum || ''), [otherMemberId]: '0' });
+    }
+  };
+
   const toggleParticipant = (memberId: string) => {
+    setFullOwedMode('none');
     setIncludedIds((prev) => {
       if (prev.includes(memberId)) {
         return prev.length === 1 ? prev : prev.filter((id) => id !== memberId);
@@ -541,21 +604,30 @@ export function AddTransactionModal({
               selectedGroupId={selectedGroupId}
               onChangeGroup={handleGroupChange}
               paidByMemberId={paidByMemberId}
-              onChangePayer={setPaidByMemberId}
+              onChangePayer={(id) => {
+                setFullOwedMode('none');
+                setPaidByMemberId(id);
+              }}
               splitMethod={splitMethod}
-              onChangeSplitMethod={setSplitMethod}
+              onChangeSplitMethod={(m) => {
+                setFullOwedMode('none');
+                setSplitMethod(m);
+              }}
               availableParticipants={availableParticipants}
               includedIds={includedIds}
               onToggleParticipant={toggleParticipant}
               computedSplits={computedSplits}
               exactAmounts={exactAmounts}
-              onChangeExactAmount={(memberId, val) =>
-                setExactAmounts((prev) => ({ ...prev, [memberId]: val }))
-              }
+              onChangeExactAmount={(memberId, val) => {
+                setFullOwedMode('none');
+                setExactAmounts((prev) => ({ ...prev, [memberId]: val }));
+              }}
               percentages={percentages}
-              onChangePercentage={(memberId, val) =>
-                setPercentages((prev) => ({ ...prev, [memberId]: val }))
-              }
+              onChangePercentage={(memberId, val) => {
+                setFullOwedMode('none');
+                setPercentages((prev) => ({ ...prev, [memberId]: val }));
+              }}
+              onApplyQuickSplit={handleApplyQuickSplit}
               amountNum={amountNum}
               previewCashOutflow={previewCashOutflow}
               previewPersonalShare={previewPersonalShare}

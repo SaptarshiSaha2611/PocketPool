@@ -232,24 +232,33 @@ export type AppView =
   | 'joint'
   | 'friends';
 
+export type DepositType = 'rd' | 'fd' | 'sip' | 'stock';
+
 export type RdCompounding = 'quarterly' | 'monthly' | 'half_yearly' | 'yearly';
 
 export interface RecurringDepositRecord {
   id: string;
   ownerId: string;
+  depositType?: DepositType; // Defaults to 'rd' for backwards compatibility
   name: string;
-  category: string; // Optional linked category path (e.g. "Savings:Rd home repairing")
-  monthlyAmount: number;
-  interestRate: number; // Annual % p.a.
+  category: string; // Optional linked category path (e.g. "Savings:Rd home repairing", "Savings:SIP Nifty 50")
+  monthlyAmount: number; // Monthly installment for RD/SIP, principal for FD, or total invested for share market
+  interestRate: number; // Annual % p.a. (expected return % for SIP/share market)
   compounding: RdCompounding;
   startDate: string; // YYYY-MM-DD
-  endDate: string; // YYYY-MM-DD
+  endDate: string; // YYYY-MM-DD (maturity / target date)
+  currentValue?: number; // Optional actual current market value (for share market & live-tracked SIPs)
+  marketSymbol?: string; // AMFI scheme code (SIP) or ticker symbol (Share Market, e.g. TCS.NS)
+  units?: number; // Number of shares or mutual fund units held
+  lastMarketPrice?: number; // Latest fetched share price or NAV per unit
+  lastPriceUpdatedAt?: string; // Date/timestamp of latest fetched price (e.g. YYYY-MM-DD)
+  priceCurrency?: string; // Quote currency code (e.g. INR, USD)
   notes: string;
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
 
-export type RecurringFrequency = 'daily' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
+export type RecurringFrequency = 'daily' | 'weekly' | 'monthly' | 'quarterly' | 'half_yearly' | 'yearly';
 
 export type RecurringTargetType = 'personal' | 'joint';
 

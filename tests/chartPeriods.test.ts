@@ -64,3 +64,30 @@ test('getPeriodRange spans previous month last working day through current month
     daysForAvg: 16,
   });
 });
+
+test('PERIOD_OPTIONS includes next_month and getPeriodRange handles rollover and leap years', () => {
+  const nextOption = PERIOD_OPTIONS.find((o) => o.value === 'next_month');
+  assert.deepEqual(nextOption, { value: 'next_month', label: 'Next month' });
+
+  // Dec 2026 -> Jan 2027 (year rollover)
+  assert.deepEqual(getPeriodRange('next_month', '2026-12-29', []), {
+    start: '2027-01-01',
+    end: '2027-01-31',
+    daysForAvg: 31,
+  });
+
+  // Jan 2027 -> Feb 2027 (non-leap year)
+  assert.deepEqual(getPeriodRange('next_month', '2027-01-10', []), {
+    start: '2027-02-01',
+    end: '2027-02-28',
+    daysForAvg: 28,
+  });
+
+  // Jan 2024 -> Feb 2024 (leap year)
+  assert.deepEqual(getPeriodRange('next_month', '2024-01-15', []), {
+    start: '2024-02-01',
+    end: '2024-02-29',
+    daysForAvg: 29,
+  });
+});
+

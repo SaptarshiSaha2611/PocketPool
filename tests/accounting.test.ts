@@ -4,14 +4,20 @@ import {
   computeBudgetStatuses,
   computeCashFlow,
   computeCategoryBreakdown,
+  computeExpenseUserImpact,
   computeFriendBalances,
+  computeGroupSummary,
   computeJointAccountSummary,
   computeSimplifiedTransfers,
+  formatMonthHeading,
+  formatShortDateParts,
   projectJointEntriesForUser,
 } from '../src/lib/accounting.ts';
 import type {
   BudgetRecord,
   GroupMemberBalance,
+  GroupMemberRecord,
+  GroupRecord,
   JointAccountEntryRecord,
   JointAccountMemberRecord,
   JointAccountRecord,
@@ -392,3 +398,114 @@ test('Jointly paid pool expenses vs extra member out-of-pocket spending and reim
   );
   assert.equal(withLegacyPoolEmail.length, 0);
 });
+
+test('computeGroupSummary respects simplifyDebts flag (simplified vs direct pairwise transfers)', () => {
+  const members: GroupMemberRecord[] = [
+    { id: 'm_self', ownerId: 'u1', groupId: 'g1', name: 'Saptarshi', email: 's@example.com', isSelf: true },
+    { id: 'm_bob', ownerId: 'u1', groupId: 'g1', name: 'Bob', email: 'b@example.com', isSelf: false },
+    { id: 'm_carol', ownerId: 'u1', groupId: 'g1', name: 'Carol', email: 'c@example.com', isSelf: false },
+  ];
+
+  // Saptarshi paid 100 solely for Bob; Bob paid 100 solely for Carol
+  const txs: TransactionRecord[] = [
+    tx({
+      id: 't1',
+      amount: 100,
+      personalShare: 0,
+      isShared: true,
+      groupId: 'g1',
+      groupName: 'Trip',
+      paidByMemberId: 'self',
+      paidByMemberName: 'Saptarshi',
+      splitMethod: 'exact',
+      splits: [
+        { memberId: 'self', memberName: 'Saptarshi', isSelf: true, amount: 0 },
+        { memberId: 'm_bob', memberName: 'Bob', isSelf: false, amount: 100 },
+      ],
+    }),
+    tx({
+      id: 't2',
+      amount: 100,
+      personalShare: 0,
+      isShared: true,
+      groupId: 'g1',
+      groupName: 'Trip',
+      paidByMemberId: 'm_bob',
+      paidByMemberName: 'Bob',
+      splitMethod: 'exact',
+      splits: [
+        { memberId: 'm_bob', memberName: 'Bob', isSelf: false, amount: 0 },
+        { memberId: 'm_carol', memberName: 'Carol', isSelf: false, amount: 100 },
+      ],
+    }),
+  ];
+
+  const baseGroup: GroupRecord = {
+    id: 'g1',
+    ownerId: 'u1',
+    name: 'Trip',
+    category: 'Trip',
+    description: '',
+    defaultSplit: 'equal',
+    simplifyDebts: true,
+  };
+
+  const simplified = computeGroupSummary(baseGroup, members, txs);
+  assert.equal(simplified.isSimplified, true);
+  assert.equal(simplified.simplifiedTransfers.length, 1);
+  assert.equal(simplified.simplifiedTransfers[0].fromId, 'm_carol');
+  assert.equal(simplified.simplifiedTransfers[0].toId, 'self');
+  assert.equal(simplified.simplifiedTransfers[0].amount, 100);
+
+  const direct = computeGroupSummary({ ...baseGroup, simplifyDebts: false }, members, txs);
+  assert.equal(direct.isSimplified, false);
+  assert.equal(direct.simplifiedTransfers.length, 2);
+});
+
+test('computeExpenseUserImpact returns Splitwise-style labels and amounts', () => {
+  const lent = computeExpenseUserImpact(
+    tx({
+      amount: 34000,
+      personalShare: 17000,
+      isShared: true,
+      paidByMemberId: 'self',
+    })
+  );
+  assert.deepEqual(lent, { label: 'you lent', amount: 17000, tone: 'positive' });
+
+  const borrowed = computeExpenseUserImpact(
+    tx({
+      amount: 4000,
+      personalShare: 4000,
+      isShared: true,
+      paidByMemberId: 'm_subha',
+    })
+  );
+  assert.deepEqual(borrowed, { label: 'you borrowed', amount: 4000, tone: 'negative' });
+
+  const notInvolved = computeExpenseUserImpact(
+    tx({
+      amount: 500,
+      personalShare: 0,
+      isShared: true,
+      paidByMemberId: 'm_other',
+    })
+  );
+  assert.deepEqual(notInvolved, { label: 'not involved', amount: 0, tone: 'neutral' });
+
+  const paidSettlement = computeExpenseUserImpact(
+    tx({
+      type: 'settlement',
+      amount: 1200,
+      personalShare: 0,
+      settlementDirection: 'paid_to_them',
+    })
+  );
+  assert.deepEqual(paidSettlement, { label: 'you paid', amount: 1200, tone: 'positive' });
+});
+
+test('formatMonthHeading and formatShortDateParts format Splitwise list headers cleanly', () => {
+  assert.equal(formatMonthHeading('2026-11-05'), 'November 2026');
+  assert.deepEqual(formatShortDateParts('2026-11-05'), { month: 'Nov', day: '05' });
+});
+

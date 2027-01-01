@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { AlertTriangle, Pencil, Plus, Trash2 } from 'lucide-react';
 import type {
   BudgetRecord,
   CurrencyCode,
@@ -87,6 +87,11 @@ export function BudgetsView({
     () => statuses.reduce((sum, s) => sum + s.spent, 0),
     [statuses]
   );
+  const overBudgetCount = useMemo(
+    () => statuses.filter((s) => s.state === 'over_budget').length,
+    [statuses]
+  );
+  const isTotalOverBudget = totalBudgeted > 0 && totalBudgetedSpend > totalBudgeted;
 
   const allExpenseCategories = useMemo(
     () =>
@@ -190,9 +195,27 @@ export function BudgetsView({
 
       {/* Top 3-column summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500 mb-1.5">Budgeted spend</p>
-          <p className="font-mono text-2xl font-semibold font-tabular text-slate-900">
+        <div
+          className={`rounded-xl p-5 border ${
+            isTotalOverBudget || overBudgetCount > 0
+              ? 'bg-rose-50/50 border-rose-200'
+              : 'bg-white border-slate-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2 mb-1.5">
+            <p className="text-xs text-slate-600">Budgeted spend</p>
+            {overBudgetCount > 0 && (
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-rose-700">
+                <AlertTriangle className="w-3.5 h-3.5" />
+                {overBudgetCount} over limit
+              </span>
+            )}
+          </div>
+          <p
+            className={`font-mono text-2xl font-semibold font-tabular ${
+              isTotalOverBudget ? 'text-rose-800' : 'text-slate-900'
+            }`}
+          >
             {formatCurrency(totalBudgetedSpend, currency)}
           </p>
           <p className="text-xs text-slate-500 mt-1.5">
@@ -342,47 +365,65 @@ export function BudgetsView({
         ) : (
           statuses.map(({ budget, spent, remaining, percentUsed, state }) => {
             const barWidth = Math.min(100, Math.max(0, percentUsed));
-            const barColor =
-              state === 'over_budget'
-                ? 'bg-red-600'
-                : state === 'near_limit'
-                  ? 'bg-amber-600'
-                  : 'bg-[#0D6E5C]';
-            const statusText =
-              state === 'over_budget'
-                ? 'Over budget'
-                : state === 'near_limit'
-                  ? 'Near limit'
-                  : 'On track';
-            const statusColor =
-              state === 'over_budget'
-                ? 'text-red-700'
-                : state === 'near_limit'
-                  ? 'text-amber-700'
-                  : 'text-[#0D6E5C]';
+            const isOver = state === 'over_budget';
+            const isNear = state === 'near_limit';
+            const barColor = isOver
+              ? 'bg-rose-600'
+              : isNear
+                ? 'bg-amber-500'
+                : 'bg-[#0D6E5C]';
+            const statusText = isOver
+              ? 'Over budget'
+              : isNear
+                ? 'Near limit'
+                : 'On track';
+            const statusColor = isOver
+              ? 'text-rose-700'
+              : isNear
+                ? 'text-amber-700'
+                : 'text-[#0D6E5C]';
+            const rowStyle = isOver
+              ? 'bg-rose-50/55 border-l-4 border-l-rose-600'
+              : isNear
+                ? 'bg-amber-50/35 border-l-4 border-l-amber-500'
+                : 'bg-white border-l-4 border-l-transparent';
 
             return (
-              <div key={budget.id} className="p-5 space-y-3">
+              <div key={budget.id} className={`p-5 space-y-3 transition-colors ${rowStyle}`}>
                 <div className="flex flex-wrap items-baseline justify-between gap-2">
                   <div>
-                    <h3 className="font-display text-base font-semibold text-slate-900">
-                      {budget.category}
-                    </h3>
-                    <p className="text-xs text-slate-500 mt-0.5">
-                      <span className={`font-medium ${statusColor}`}>{statusText}</span>
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-base font-semibold text-slate-900">
+                        {budget.category}
+                      </h3>
+                      {isOver && (
+                        <AlertTriangle
+                          className="w-4 h-4 text-rose-600 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-600 mt-0.5">
+                      <span className={`font-semibold ${statusColor}`}>
+                        {statusText} · {Math.round(percentUsed)}%
+                      </span>
                       <span aria-hidden="true"> · </span>
-                      <span>
+                      <span className={isOver ? 'font-medium text-rose-800' : undefined}>
                         {remaining >= 0
                           ? `${formatCurrency(remaining, currency)} remaining`
-                          : `${formatCurrency(Math.abs(remaining), currency)} over`}
+                          : `${formatCurrency(Math.abs(remaining), currency)} over limit`}
                       </span>
                     </p>
                   </div>
 
                   <div className="flex items-center gap-4">
-                    <span className="font-mono text-sm font-tabular text-slate-900">
+                    <span
+                      className={`font-mono text-sm font-tabular ${
+                        isOver ? 'font-semibold text-rose-800' : 'text-slate-900'
+                      }`}
+                    >
                       {formatCurrency(spent, currency)}{' '}
-                      <span className="text-slate-400">
+                      <span className={isOver ? 'font-normal text-rose-600/80' : 'text-slate-400'}>
                         / {formatCurrency(budget.monthlyLimit, currency)}
                       </span>
                     </span>
@@ -391,7 +432,7 @@ export function BudgetsView({
                         type="button"
                         onClick={() => openEdit(budget)}
                         aria-label={`Edit ${budget.category} budget`}
-                        className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-slate-100 rounded cursor-pointer"
+                        className="p-1.5 text-slate-400 hover:text-slate-800 hover:bg-white/80 rounded cursor-pointer"
                       >
                         <Pencil className="w-4 h-4" />
                       </button>
@@ -399,7 +440,7 @@ export function BudgetsView({
                         type="button"
                         onClick={() => onDeleteBudget(budget)}
                         aria-label={`Delete ${budget.category} budget`}
-                        className="p-1.5 text-slate-400 hover:text-red-700 hover:bg-red-50 rounded cursor-pointer"
+                        className="p-1.5 text-slate-400 hover:text-rose-700 hover:bg-rose-100/70 rounded cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
@@ -407,7 +448,11 @@ export function BudgetsView({
                   </div>
                 </div>
 
-                <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-2 w-full rounded-full overflow-hidden ${
+                    isOver ? 'bg-rose-100' : isNear ? 'bg-amber-100/80' : 'bg-slate-100'
+                  }`}
+                >
                   <div
                     className={`h-full rounded-full transition-transform duration-300 origin-left ${barColor}`}
                     style={{ width: `${barWidth}%` }}

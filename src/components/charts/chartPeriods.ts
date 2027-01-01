@@ -1,6 +1,7 @@
 export type ChartPeriod =
   | 'this_month'
   | 'last_working_day'
+  | 'next_month'
   | 'last_month'
   | 'this_quarter'
   | 'this_year'
@@ -9,6 +10,7 @@ export type ChartPeriod =
 export const PERIOD_OPTIONS: Array<{ value: ChartPeriod; label: string }> = [
   { value: 'this_month', label: 'This month' },
   { value: 'last_working_day', label: 'Last working day of the month' },
+  { value: 'next_month', label: 'Next month' },
   { value: 'last_month', label: 'Last month' },
   { value: 'this_quarter', label: 'This quarter' },
   { value: 'this_year', label: 'This year' },
@@ -62,6 +64,15 @@ export function getPeriodRange(
       end,
       daysForAvg: daysBetweenInclusive(start, todayIso < end ? todayIso : end),
     };
+  }
+  if (period === 'next_month') {
+    const next = new Date(y, m, 1);
+    const ny = next.getFullYear();
+    const nm = next.getMonth() + 1;
+    const lastDay = new Date(ny, nm, 0).getDate();
+    const start = `${ny}-${pad2(nm)}-01`;
+    const end = `${ny}-${pad2(nm)}-${pad2(lastDay)}`;
+    return { start, end, daysForAvg: daysBetweenInclusive(start, end) };
   }
   if (period === 'last_month') {
     const prev = new Date(y, m - 2, 1);

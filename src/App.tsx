@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
+  AlertTriangle,
   Landmark,
   LayoutDashboard,
   ListOrdered,
@@ -46,6 +47,8 @@ import {
   RecurringApprovalBanner,
   RecurringNotificationBell,
 } from './components/RecurringNotifications';
+import { BudgetAlertBanner } from './components/BudgetAlertBanner';
+import { computeBudgetStatuses } from './lib/accounting';
 import { GroupsView } from './components/GroupsView';
 import { JointAccountsView } from './components/JointAccountsView';
 import { FriendsView } from './components/FriendsView';
@@ -60,7 +63,7 @@ const VIEW_TITLES: Record<AppView, string> = {
   transactions: 'Transactions',
   budgets: 'Budgets',
   cards: 'Credit Cards',
-  rds: 'Recurring Deposits',
+  rds: 'Investments',
   categories: 'Categories',
   recurring: 'Recurring',
   groups: 'Groups',
@@ -70,7 +73,7 @@ const VIEW_TITLES: Record<AppView, string> = {
 
 interface ToastState {
   message: string;
-  tone: 'default' | 'error';
+  tone: 'default' | 'warning' | 'error';
   onUndo?: () => Promise<void>;
 }
 
@@ -81,6 +84,7 @@ function AppShell() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthKey());
   const [dismissedBannerKey, setDismissedBannerKey] = useState('');
+  const [dismissedBudgetBannerKey, setDismissedBudgetBannerKey] = useState('');
   const [dismissedTruncationKey, setDismissedTruncationKey] = useState('');
 
   // Modal state
@@ -111,13 +115,17 @@ function AppShell() {
   const toastTimerRef = useRef<number | null>(null);
 
   const showToast = useCallback(
-    (message: string, tone: 'default' | 'error' = 'default', onUndo?: () => Promise<void>) => {
+    (
+      message: string,
+      tone: 'default' | 'warning' | 'error' = 'default',
+      onUndo?: () => Promise<void>
+    ) => {
       setUndoBusy(false);
       setToast({ message, tone, onUndo });
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
-      const duration = onUndo ? 6000 : tone === 'error' ? 5000 : 3200;
+      const duration = onUndo ? 6000 : tone === 'error' || tone === 'warning' ? 5500 : 3200;
       toastTimerRef.current = window.setTimeout(
         () => setToast((curr) => (curr?.message === message ? null : curr)),
         duration
@@ -139,6 +147,7 @@ function AppShell() {
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setDismissedBannerKey('');
+      setDismissedBudgetBannerKey('');
       setDismissedTruncationKey('');
       if (nextUser) {
         try {
@@ -226,6 +235,23 @@ function AppShell() {
     [truncatedItems]
   );
 
+  const activeBudgetMonth = selectedMonth === 'all' ? currentMonthKey() : selectedMonth;
+  const overBudgetAlerts = useMemo(
+    () =>
+      computeBudgetStatuses(personal.budgets, transactions, activeBudgetMonth).filter(
+        (s) => s.state === 'over_budget'
+      ),
+    [personal.budgets, transactions, activeBudgetMonth]
+  );
+  const overBudgetBannerKey = useMemo(
+    () =>
+      `${activeBudgetMonth}|${overBudgetAlerts
+        .map((s) => `${s.budget.id}:${s.spent}:${s.budget.monthlyLimit}`)
+        .sort()
+        .join(',')}`,
+    [activeBudgetMonth, overBudgetAlerts]
+  );
+
   const actions = useLedgerActions({
     user,
     uid,
@@ -242,6 +268,7 @@ function AppShell() {
     pendingRecurringRules: recurring.pendingRecurringRules,
     jointAccounts: joint.jointAccounts,
     jointEntriesByAccount: joint.jointEntriesByAccount,
+    jointCategoriesByAccount: joint.jointCategoriesByAccount,
     editingTx,
     removeCollaborativeGroup: shared.removeCollaborativeGroup,
     removeJointAccount: joint.removeJointAccount,
@@ -334,6 +361,7 @@ function AppShell() {
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         pendingRecurringCount={recurring.pendingRecurringRules.length}
+        overBudgetCount={overBudgetAlerts.length}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
@@ -355,6 +383,8 @@ function AppShell() {
           <div className="flex items-center gap-2.5 shrink-0">
             <RecurringNotificationBell
               pendingRules={recurring.pendingRecurringRules}
+              overBudgetAlerts={overBudgetAlerts}
+              budgetMonthKey={activeBudgetMonth}
               currency={personal.settings.currency}
               busyRuleId={actions.busyRecurringRuleId}
               approvingAll={actions.approvingAllRecurring}
@@ -362,6 +392,7 @@ function AppShell() {
               onDeny={actions.handleDenyRecurringRule}
               onApproveAll={actions.handleApproveAllRecurringRules}
               onOpenRecurring={() => setActiveView('recurring')}
+              onOpenBudgets={() => setActiveView('budgets')}
             />
             {activeView !== 'joint' && (
               <button
@@ -410,6 +441,17 @@ function AppShell() {
                     onApproveAll={actions.handleApproveAllRecurringRules}
                     onOpenRecurring={() => setActiveView('recurring')}
                     onDismiss={() => setDismissedBannerKey(recurring.pendingBannerKey)}
+                  />
+                )}
+
+              {overBudgetAlerts.length > 0 &&
+                dismissedBudgetBannerKey !== overBudgetBannerKey && (
+                  <BudgetAlertBanner
+                    overBudgetItems={overBudgetAlerts}
+                    currency={personal.settings.currency}
+                    monthKey={activeBudgetMonth}
+                    onOpenBudgets={() => setActiveView('budgets')}
+                    onDismiss={() => setDismissedBudgetBannerKey(overBudgetBannerKey)}
                   />
                 )}
 
@@ -504,6 +546,7 @@ function AppShell() {
                   currency={personal.settings.currency}
                   onSaveDeposit={actions.handleSaveRecurringDeposit}
                   onDeleteDeposit={actions.handleDeleteRecurringDeposit}
+                  onNotify={showToast}
                 />
               )}
 
@@ -546,12 +589,17 @@ function AppShell() {
                   friends={personal.friends}
                   transactions={transactions}
                   currency={personal.settings.currency}
+                  selfName={selfName}
+                  currentUid={user.uid}
+                  userEmailLower={userEmailLower}
                   onCreateGroup={actions.handleCreateGroup}
+                  onUpdateGroup={actions.handleUpdateGroup}
+                  onLeaveGroup={actions.handleLeaveGroup}
                   onDeleteGroup={actions.handleDeleteGroup}
                   onAddMember={actions.handleAddMember}
                   onRemoveMember={actions.handleRemoveMember}
                   onMigrateGroup={actions.handleMigrateGroup}
-                  onAddGroupExpense={(gId) => openAddModal({ groupId: gId })}
+                  onSaveGroupExpense={actions.handleSaveGroupExpense}
                   onSettleUp={openSettle}
                   onDeleteTx={actions.handleDeleteTx}
                 />
@@ -576,10 +624,10 @@ function AppShell() {
                   onRemoveMember={actions.handleRemoveJointMember}
                   onSaveEntry={actions.handleSaveJointEntry}
                   onDeleteEntry={actions.handleDeleteJointEntry}
-                  customCategories={personal.customCategories}
-                  onAddCategory={actions.handleAddCategory}
-                  onRenameCategory={actions.handleRenameCategory}
-                  onDeleteCategory={actions.handleDeleteCategory}
+                  categoriesByAccount={joint.jointCategoriesByAccount}
+                  onAddCategory={actions.handleAddJointCategory}
+                  onRenameCategory={actions.handleRenameJointCategory}
+                  onDeleteCategory={actions.handleDeleteJointCategory}
                 />
               )}
 
@@ -652,14 +700,16 @@ function AppShell() {
           editingEntry={editingJointTarget.entry}
           memberOptions={editingJointMemberOptions}
           currency={personal.settings.currency}
-          customCategories={personal.customCategories}
-          onAddCategory={actions.handleAddCategory}
-          onRenameCategory={actions.handleRenameCategory}
-          onDeleteCategory={actions.handleDeleteCategory}
-          onOpenManageCategories={() => {
-            setEditingJointTarget(null);
-            setActiveView('categories');
-          }}
+          customCategories={joint.jointCategoriesByAccount[editingJointTarget.account.id] || []}
+          onAddCategory={(name, kind) =>
+            actions.handleAddJointCategory(editingJointTarget.account.id, name, kind)
+          }
+          onRenameCategory={(cat, newName) =>
+            actions.handleRenameJointCategory(editingJointTarget.account.id, cat, newName)
+          }
+          onDeleteCategory={(cat) =>
+            actions.handleDeleteJointCategory(editingJointTarget.account.id, cat)
+          }
           onSave={actions.handleSaveJointEntry}
           onClose={() => setEditingJointTarget(null)}
         />
@@ -689,7 +739,15 @@ function AppShell() {
                   isActive ? 'text-[#0D6E5C]' : 'text-slate-500 hover:text-slate-900'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <span className="relative">
+                  <Icon className="w-5 h-5" />
+                  {item.id === 'budgets' && overBudgetAlerts.length > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-rose-600 ring-2 ring-white"
+                    />
+                  )}
+                </span>
                 <span>{item.label}</span>
               </button>
             );
@@ -716,11 +774,18 @@ function AppShell() {
 
       {toast && (
         <div
-          role={toast.tone === 'error' ? 'alert' : 'status'}
-          className={`fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md flex items-center gap-3 ${
-            toast.tone === 'error' ? 'bg-red-700' : 'bg-slate-900'
+          role={toast.tone === 'error' || toast.tone === 'warning' ? 'alert' : 'status'}
+          className={`fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 max-w-sm px-4 py-2.5 text-sm font-medium text-white rounded-lg shadow-md flex items-center gap-2.5 ${
+            toast.tone === 'error'
+              ? 'bg-red-700'
+              : toast.tone === 'warning'
+                ? 'bg-rose-800 border border-rose-600/40'
+                : 'bg-slate-900'
           }`}
         >
+          {toast.tone === 'warning' && (
+            <AlertTriangle className="w-4 h-4 text-rose-200 shrink-0" aria-hidden="true" />
+          )}
           <span className="min-w-0">{toast.message}</span>
           {toast.onUndo && (
             <button

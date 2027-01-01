@@ -47,7 +47,8 @@ interface JointAccountsViewProps {
   onDeleteAccount: (
     account: JointAccountRecord,
     memberIds: string[],
-    entryIds: string[]
+    entryIds: string[],
+    categoryIds: string[]
   ) => Promise<void>;
   onAddMember: (accountId: string, name: string, email: string) => Promise<void>;
   onLinkMemberEmail: (
@@ -62,10 +63,22 @@ interface JointAccountsViewProps {
     recurring?: { frequency: RecurringFrequency }
   ) => Promise<void>;
   onDeleteEntry: (accountId: string, entryId: string) => Promise<void>;
-  customCategories: CustomCategoryRecord[];
-  onAddCategory: (name: string, kind: CustomCategoryKind) => Promise<CustomCategoryRecord>;
-  onRenameCategory: (category: CustomCategoryRecord, newName: string) => Promise<string>;
-  onDeleteCategory: (category: CustomCategoryRecord) => Promise<void>;
+  categoriesByAccount: Record<string, CustomCategoryRecord[]>;
+  onAddCategory: (
+    accountId: string,
+    name: string,
+    kind: CustomCategoryKind
+  ) => Promise<CustomCategoryRecord>;
+  onRenameCategory: (
+    accountId: string,
+    category: CustomCategoryRecord,
+    newName: string
+  ) => Promise<string>;
+  onDeleteCategory: (
+    accountId: string,
+    category: CustomCategoryRecord,
+    childCategoryIds?: string[]
+  ) => Promise<void>;
 }
 
 export function JointAccountsView({
@@ -86,7 +99,7 @@ export function JointAccountsView({
   onRemoveMember,
   onSaveEntry,
   onDeleteEntry,
-  customCategories,
+  categoriesByAccount,
   onAddCategory,
   onRenameCategory,
   onDeleteCategory,
@@ -183,6 +196,7 @@ export function JointAccountsView({
   if (selectedAccount) {
     const members = membersByAccount[selectedAccount.id] || [];
     const entries = entriesByAccount[selectedAccount.id] || [];
+    const accountCategories = categoriesByAccount[selectedAccount.id] || [];
     return (
       <>
         {accountModal}
@@ -193,10 +207,10 @@ export function JointAccountsView({
           editingEntry={entryModalState.editingEntry}
           memberOptions={memberOptions}
           currency={currency}
-          customCategories={customCategories}
-          onAddCategory={onAddCategory}
-          onRenameCategory={onRenameCategory}
-          onDeleteCategory={onDeleteCategory}
+          customCategories={accountCategories}
+          onAddCategory={(name, kind) => onAddCategory(selectedAccount.id, name, kind)}
+          onRenameCategory={(cat, newName) => onRenameCategory(selectedAccount.id, cat, newName)}
+          onDeleteCategory={(cat) => onDeleteCategory(selectedAccount.id, cat)}
           onSave={onSaveEntry}
           onClose={() => setEntryModalState((prev) => ({ ...prev, open: false }))}
         />
@@ -211,14 +225,15 @@ export function JointAccountsView({
           periodMonth={periodMonth}
           onChangePeriodMonth={setPeriodMonth}
           monthOptions={monthOptions}
-          customCategories={customCategories}
+          customCategories={accountCategories}
           onBack={() => setSelectedAccountId(null)}
           onEditAccount={() => openEditAccount(selectedAccount)}
           onDeleteAccount={async () => {
             await onDeleteAccount(
               selectedAccount,
               members.map((m) => m.id),
-              entries.map((e) => e.id)
+              entries.map((e) => e.id),
+              accountCategories.map((c) => c.id)
             );
             setSelectedAccountId(null);
           }}

@@ -1,8 +1,8 @@
-import { deleteDoc, doc, serverTimestamp, setDoc, writeBatch } from 'firebase/firestore';
+import { deleteDoc, doc, serverTimestamp, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { MAX_EMAIL_LENGTH, MAX_NAME_LENGTH } from './constants';
-import type { GroupMemberRecord, GroupRecord, TransactionRecord } from '../types';
+import { MAX_DESCRIPTION_LENGTH, MAX_EMAIL_LENGTH, MAX_NAME_LENGTH } from './constants';
+import type { GroupCategory, GroupMemberRecord, GroupRecord, TransactionRecord } from '../types';
 import { clampText, makeSafeId } from './validation';
 import { normalizeEmail } from './firestore/helpers';
 import { createSharedExpense, createSharedGroupWithMembers } from './firestore/sharedGroups';
@@ -11,6 +11,36 @@ import { createSharedExpense, createSharedGroupWithMembers } from './firestore/s
  * Legacy single-owner groups (/users/{uid}/groups) and migration into collaborative
  * /sharedGroups. Isolated in this module so it can be removed once all users migrate.
  */
+
+export async function updateGroup(
+  userId: string,
+  groupId: string,
+  input: {
+    name?: string;
+    category?: GroupCategory;
+    description?: string;
+    defaultSplit?: 'equal' | 'exact' | 'percentage';
+    simplifyDebts?: boolean;
+  }
+): Promise<void> {
+  const path = `users/${userId}/groups/${groupId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (input.name !== undefined) patch.name = clampText(input.name, MAX_NAME_LENGTH) || 'Group';
+  if (input.category !== undefined) patch.category = input.category;
+  if (input.description !== undefined) {
+    patch.description = clampText(input.description, MAX_DESCRIPTION_LENGTH);
+  }
+  if (input.defaultSplit !== undefined) patch.defaultSplit = input.defaultSplit;
+  if (input.simplifyDebts !== undefined) patch.simplifyDebts = input.simplifyDebts;
+
+  try {
+    await updateDoc(doc(db, 'users', userId, 'groups', groupId), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
 
 export async function deleteGroup(userId: string, groupId: string, memberIds: string[]): Promise<void> {
   const path = `users/${userId}/groups/${groupId}`;

@@ -4,6 +4,7 @@ import {
   advanceRecurringDate,
   distributeEqualSplits,
   distributePercentSplits,
+  isoWeekdayName,
   makeSafeCategorySlug,
   recurringAnnualEquivalent,
   recurringMonthlyEquivalent,
@@ -62,12 +63,19 @@ test('validateSplits rejects mismatched totals, excessive participants, and inva
   );
 });
 
-test('advanceRecurringDate handles daily rollover and clamps end-of-month dates', () => {
+test('advanceRecurringDate handles daily/weekly rollover and clamps end-of-month dates', () => {
   assert.equal(advanceRecurringDate('2026-01-31', 'daily', 31), '2026-02-01');
   assert.equal(advanceRecurringDate('2024-02-28', 'daily', 28), '2024-02-29');
   assert.equal(advanceRecurringDate('2026-12-31', 'daily', 31), '2027-01-01');
   assert.equal(recurringMonthlyEquivalent(10, 'daily'), 300);
   assert.equal(recurringAnnualEquivalent(10, 'daily'), 3650);
+  assert.equal(advanceRecurringDate('2026-01-29', 'weekly', 29), '2026-02-05');
+  assert.equal(advanceRecurringDate('2024-02-25', 'weekly', 25), '2024-03-03');
+  assert.equal(advanceRecurringDate('2026-12-28', 'weekly', 28), '2027-01-04');
+  assert.equal(recurringMonthlyEquivalent(100, 'weekly'), 433.33);
+  assert.equal(recurringAnnualEquivalent(100, 'weekly'), 5200);
+  assert.equal(isoWeekdayName('2026-12-29'), 'Tuesday');
+  assert.equal(isoWeekdayName('2026-01-01'), 'Thursday');
   assert.equal(advanceRecurringDate('2026-01-31', 'monthly', 31), '2026-02-28');
   assert.equal(advanceRecurringDate('2026-02-28', 'monthly', 31), '2026-03-31');
   assert.equal(advanceRecurringDate('2024-01-31', 'monthly', 31), '2024-02-29');

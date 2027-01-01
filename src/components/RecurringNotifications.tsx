@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
-import { Bell, Check, CheckCheck, Repeat, X } from 'lucide-react';
-import type { CurrencyCode, RecurringRuleRecord } from '../types';
-import { formatCurrency, formatDisplayDate } from '../lib/accounting';
+import { AlertTriangle, Bell, Check, CheckCheck, Repeat, X } from 'lucide-react';
+import type { BudgetStatus, CurrencyCode, RecurringRuleRecord } from '../types';
+import { formatCurrency, formatDisplayDate, formatMonthLabel } from '../lib/accounting';
 import { recurringFrequencyLabel } from '../lib/validation';
 
 interface RecurringNotificationBellProps {
   pendingRules: RecurringRuleRecord[];
+  overBudgetAlerts?: BudgetStatus[];
+  budgetMonthKey?: string;
   currency: CurrencyCode;
   busyRuleId: string | null;
   approvingAll: boolean;
@@ -13,10 +15,13 @@ interface RecurringNotificationBellProps {
   onDeny: (rule: RecurringRuleRecord) => Promise<void>;
   onApproveAll: () => Promise<void>;
   onOpenRecurring: () => void;
+  onOpenBudgets?: () => void;
 }
 
 export function RecurringNotificationBell({
   pendingRules,
+  overBudgetAlerts = [],
+  budgetMonthKey = '',
   currency,
   busyRuleId,
   approvingAll,
@@ -24,6 +29,7 @@ export function RecurringNotificationBell({
   onDeny,
   onApproveAll,
   onOpenRecurring,
+  onOpenBudgets,
 }: RecurringNotificationBellProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -46,7 +52,10 @@ export function RecurringNotificationBell({
     };
   }, [open]);
 
-  const count = pendingRules.length;
+  const recurringCount = pendingRules.length;
+  const budgetAlertCount = overBudgetAlerts.length;
+  const totalCount = recurringCount + budgetAlertCount;
+  const hasBudgetAlert = budgetAlertCount > 0;
 
   return (
     <div ref={containerRef} className="relative">
@@ -54,21 +63,27 @@ export function RecurringNotificationBell({
         type="button"
         onClick={() => setOpen((prev) => !prev)}
         aria-label={
-          count > 0
-            ? `${count} recurring ${count === 1 ? 'entry' : 'entries'} awaiting approval`
-            : 'Recurring notifications'
+          totalCount > 0
+            ? `${totalCount} ${totalCount === 1 ? 'notification' : 'notifications'}${hasBudgetAlert ? ` including ${budgetAlertCount} over budget` : ''}`
+            : 'Notifications'
         }
         aria-expanded={open}
         className={`relative inline-flex items-center justify-center w-9 h-9 rounded-lg border transition-colors cursor-pointer ${
-          count > 0
-            ? 'border-[#0D6E5C]/30 bg-[#ECF5F3] text-[#0D6E5C] hover:bg-[#DFEEEB]'
-            : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          hasBudgetAlert
+            ? 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100/80'
+            : totalCount > 0
+              ? 'border-[#0D6E5C]/30 bg-[#ECF5F3] text-[#0D6E5C] hover:bg-[#DFEEEB]'
+              : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900'
         }`}
       >
         <Bell className="w-4 h-4" />
-        {count > 0 && (
-          <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 flex items-center justify-center text-[10px] font-mono font-semibold text-white bg-[#0D6E5C] rounded-full border-2 border-white leading-none">
-            {count > 99 ? '99+' : count}
+        {totalCount > 0 && (
+          <span
+            className={`absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 flex items-center justify-center text-[10px] font-mono font-semibold text-white rounded-full border-2 border-white leading-none ${
+              hasBudgetAlert ? 'bg-rose-600' : 'bg-[#0D6E5C]'
+            }`}
+          >
+            {totalCount > 99 ? '99+' : totalCount}
           </span>
         )}
       </button>
@@ -76,19 +91,65 @@ export function RecurringNotificationBell({
       {open && (
         <div
           role="dialog"
-          aria-label="Recurring approval notifications"
+          aria-label="Notifications"
           className="fixed sm:absolute right-4 sm:right-0 top-14 sm:top-11 z-40 w-[calc(100vw-2rem)] sm:w-96 bg-white border border-slate-200 rounded-xl shadow-lg overflow-hidden"
         >
+          {/* Budget Alerts section */}
+          {hasBudgetAlert && (
+            <div className="border-b border-rose-100">
+              <div className="px-4 py-2.5 bg-rose-50/80 border-b border-rose-100 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <AlertTriangle className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+                  <h2 className="text-xs font-semibold text-rose-900 truncate">
+                    Budget alerts ({budgetAlertCount})
+                    {budgetMonthKey ? ` · ${formatMonthLabel(budgetMonthKey)}` : ''}
+                  </h2>
+                </div>
+                {onOpenBudgets && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      onOpenBudgets();
+                    }}
+                    className="text-xs font-medium text-rose-800 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    View
+                  </button>
+                )}
+              </div>
+              <ul className="max-h-44 overflow-y-auto divide-y divide-rose-100/70">
+                {overBudgetAlerts.map(({ budget, spent, remaining, percentUsed }) => (
+                  <li key={budget.id} className="px-4 py-2.5 bg-white hover:bg-rose-50/35">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <p className="text-sm font-medium text-slate-900 truncate">
+                        {budget.category}
+                      </p>
+                      <span className="text-xs font-mono font-tabular font-semibold text-rose-700 whitespace-nowrap shrink-0">
+                        +{formatCurrency(Math.abs(remaining), currency)} over
+                      </span>
+                    </div>
+                    <p className="text-[11px] font-mono font-tabular text-slate-500 mt-0.5">
+                      {formatCurrency(spent, currency)} / {formatCurrency(budget.monthlyLimit, currency)}{' '}
+                      ({Math.round(percentUsed)}% used)
+                    </p>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {/* Recurring approvals section */}
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold text-slate-900">Recurring approvals</h2>
               <p className="text-xs text-slate-500">
-                {count === 0
+                {recurringCount === 0
                   ? 'All caught up'
-                  : `${count} due ${count === 1 ? 'entry needs' : 'entries need'} your review`}
+                  : `${recurringCount} due ${recurringCount === 1 ? 'entry needs' : 'entries need'} your review`}
               </p>
             </div>
-            {count > 1 && (
+            {recurringCount > 1 && (
               <button
                 type="button"
                 disabled={approvingAll || busyRuleId !== null}
@@ -101,15 +162,19 @@ export function RecurringNotificationBell({
             )}
           </div>
 
-          {count === 0 ? (
-            <div className="px-4 py-8 text-center">
-              <p className="text-sm font-medium text-slate-700">No pending recurring entries</p>
-              <p className="text-xs text-slate-500 mt-1">
-                Due bills and income will appear here for you to approve or deny.
-              </p>
-            </div>
+          {recurringCount === 0 ? (
+            !hasBudgetAlert ? (
+              <div className="px-4 py-8 text-center">
+                <p className="text-sm font-medium text-slate-700">All caught up</p>
+                <p className="text-xs text-slate-500 mt-1">
+                  Budget alerts and due recurring bills will appear here.
+                </p>
+              </div>
+            ) : (
+              <p className="px-4 py-3 text-xs text-slate-500">No pending recurring entries.</p>
+            )
           ) : (
-            <ul className="max-h-80 overflow-y-auto divide-y divide-slate-100">
+            <ul className="max-h-72 overflow-y-auto divide-y divide-slate-100">
               {pendingRules.map((rule) => {
                 const isIncome = rule.type === 'income';
                 const isBusy = busyRuleId === rule.id || approvingAll;

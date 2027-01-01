@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import type {
   CurrencyCode,
@@ -21,6 +21,10 @@ import {
 } from '../../lib/validation';
 import type { JointAccountEntryInput } from '../../lib/firestoreService';
 import { CategorySelect } from '../CategorySelect';
+import {
+  getActiveCustomCategories,
+  getVisibleBuiltInOptions,
+} from '../categories/categoryTree';
 import { RecurringToggleSection } from '../transactions/RecurringToggleSection';
 
 export interface JointMemberOption {
@@ -63,6 +67,28 @@ function categoriesForType(type: JointAccountEntryType): JointEntryCategory[] {
   return EXPENSE_CATEGORIES;
 }
 
+function resolveDefaultJointCategory(
+  type: JointAccountEntryType,
+  customCategories: CustomCategoryRecord[]
+): JointEntryCategory {
+  const kind: CustomCategoryKind = type === 'deposit' ? 'income' : 'expense';
+  const visibleBuiltIns = getVisibleBuiltInOptions(
+    categoriesForType(type),
+    customCategories,
+    kind
+  );
+  const preferred = defaultCategoryForType(type);
+  if (visibleBuiltIns.some((c) => c.toLowerCase() === preferred.toLowerCase())) {
+    return preferred;
+  }
+  const activeCustom = getActiveCustomCategories(customCategories).filter(
+    (c) => c.kind === kind
+  );
+  if (activeCustom.length > 0) return activeCustom[0].name;
+  if (visibleBuiltIns.length > 0) return visibleBuiltIns[0];
+  return preferred;
+}
+
 export function JointEntryModal({
   open,
   account,
@@ -78,10 +104,15 @@ export function JointEntryModal({
   onSave,
   onClose,
 }: JointEntryModalProps) {
+  const customCategoriesRef = useRef(customCategories);
+  customCategoriesRef.current = customCategories;
+
   const [type, setType] = useState<JointAccountEntryType>(initialType);
   const [title, setTitle] = useState('');
   const [amount, setAmount] = useState('');
-  const [category, setCategory] = useState<JointEntryCategory>(defaultCategoryForType(initialType));
+  const [category, setCategory] = useState<JointEntryCategory>(
+    resolveDefaultJointCategory(initialType, customCategories)
+  );
   const [date, setDate] = useState(todayIsoDate());
   const [memberKey, setMemberKey] = useState('self');
   const [notes, setNotes] = useState('');
@@ -114,7 +145,7 @@ export function JointEntryModal({
       setType(initialType);
       setTitle('');
       setAmount('');
-      setCategory(defaultCategoryForType(initialType));
+      setCategory(resolveDefaultJointCategory(initialType, customCategoriesRef.current));
       setDate(todayIsoDate());
       setNotes('');
       if (initialType === 'expense') {
@@ -133,8 +164,15 @@ export function JointEntryModal({
 
   const handleTypeChange = (next: JointAccountEntryType) => {
     setType(next);
-    if (!categoriesForType(next).includes(category)) {
-      setCategory(defaultCategoryForType(next));
+    const nextKind: CustomCategoryKind = next === 'deposit' ? 'income' : 'expense';
+    const allowed = [
+      ...getVisibleBuiltInOptions(categoriesForType(next), customCategories, nextKind),
+      ...getActiveCustomCategories(customCategories)
+        .filter((c) => c.kind === nextKind)
+        .map((c) => c.name),
+    ];
+    if (!allowed.some((c) => c.toLowerCase() === category.toLowerCase())) {
+      setCategory(resolveDefaultJointCategory(next, customCategories));
     }
     if (next === 'expense' && !editingEntry) {
       setMemberKey(JOINT_POOL_MEMBER_ID);
@@ -326,6 +364,9 @@ export function JointEntryModal({
                 onOpenManageCategories={onOpenManageCategories}
                 compact
               />
+              <p className="text-[11px] text-slate-500 mt-1">
+                Shared with {account.name} members only
+              </p>
             </div>
 
             <div>

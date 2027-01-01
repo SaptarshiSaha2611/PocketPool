@@ -20,11 +20,18 @@ import {
   MAX_TITLE_LENGTH,
 } from '../constants';
 import type { GroupCategory, GroupMemberRecord } from '../../types';
-import { clampText, makeSafeId, roundMoney } from '../validation';
+import { clampText, isValidIdString, makeSafeCategorySlug, makeSafeId, roundMoney } from '../validation';
 import { isEmailLike, normalizeEmail, normalizeInviteMemberInput } from './helpers';
 import type { TransactionInput } from './transactions';
 
 export { normalizeEmail };
+
+function ensureSafeMemberId(rawId: string, fallback: string): string {
+  const trimmed = (rawId || '').trim();
+  if (trimmed && isValidIdString(trimmed)) return trimmed;
+  if (trimmed) return `mem_${makeSafeCategorySlug(trimmed)}`.slice(0, 128);
+  return fallback;
+}
 
 export async function createSharedGroupWithMembers(
   user: User,
@@ -153,6 +160,35 @@ export async function removeSharedGroupMember(
   }
 }
 
+export async function updateSharedGroup(
+  groupId: string,
+  input: {
+    name?: string;
+    category?: GroupCategory;
+    description?: string;
+    defaultSplit?: 'equal' | 'exact' | 'percentage';
+    simplifyDebts?: boolean;
+  }
+): Promise<void> {
+  const path = `sharedGroups/${groupId}`;
+  const patch: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (input.name !== undefined) patch.name = clampText(input.name, MAX_NAME_LENGTH) || 'Shared Group';
+  if (input.category !== undefined) patch.category = input.category;
+  if (input.description !== undefined) {
+    patch.description = clampText(input.description, MAX_DESCRIPTION_LENGTH);
+  }
+  if (input.defaultSplit !== undefined) patch.defaultSplit = input.defaultSplit;
+  if (input.simplifyDebts !== undefined) patch.simplifyDebts = input.simplifyDebts;
+
+  try {
+    await updateDoc(doc(db, 'sharedGroups', groupId), patch);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
 export async function deleteSharedGroup(
   groupId: string,
   memberIds: string[],
@@ -185,7 +221,7 @@ function buildSharedExpensePayload(user: User, input: TransactionInput, isCreate
   const safeSplits =
     input.type === 'expense'
       ? input.splits.slice(0, MAX_SPLITS).map((s) => ({
-          memberId: s.isSelf ? user.uid : s.memberId,
+          memberId: s.isSelf ? user.uid : ensureSafeMemberId(s.memberId, 'member'),
           memberName: clampText(s.memberName, MAX_NAME_LENGTH) || 'Member',
           memberEmail: normalizeEmail(s.memberEmail || (s.isSelf ? creatorEmail : '')),
           amount: Math.min(MAX_AMOUNT, Math.max(0, roundMoney(s.amount))),
@@ -202,7 +238,7 @@ function buildSharedExpensePayload(user: User, input: TransactionInput, isCreate
       settlementToMemberName = clampText(user.displayName || creatorEmail.split('@')[0] || 'Member', MAX_NAME_LENGTH);
       settlementToMemberEmail = creatorEmail;
     } else {
-      settlementToMemberId = input.settlementCounterpartyId || 'member';
+      settlementToMemberId = ensureSafeMemberId(input.settlementCounterpartyId, 'member');
       settlementToMemberName = clampText(input.settlementCounterpartyName, MAX_NAME_LENGTH) || 'Member';
       settlementToMemberEmail = normalizeEmail(input.settlementCounterpartyEmail || '');
     }
@@ -216,7 +252,10 @@ function buildSharedExpensePayload(user: User, input: TransactionInput, isCreate
     category: input.type === 'settlement' ? 'Settlement' : input.category,
     date: input.date,
     notes: clampText(input.notes, MAX_NOTES_LENGTH),
-    paidByMemberId: input.paidByMemberId === 'self' ? user.uid : input.paidByMemberId,
+    paidByMemberId:
+      input.paidByMemberId === 'self'
+        ? user.uid
+        : ensureSafeMemberId(input.paidByMemberId, 'member'),
     paidByMemberName: clampText(input.paidByMemberName, MAX_NAME_LENGTH) || 'Member',
     paidByMemberEmail: paidByEmail,
     splitMethod: input.type === 'settlement' ? 'none' : input.splitMethod,

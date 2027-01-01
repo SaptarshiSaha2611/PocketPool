@@ -38,4 +38,5 @@ export const QUERY_LIMITS = {
   jointAccounts: 50,
   jointAccountMembers: 50,
   jointAccountEntries: 500,
+  jointAccountCategories: 150,
 } as const;

@@ -5,9 +5,9 @@ import {
   ListOrdered,
   LogOut,
   PieChart,
-  PiggyBank,
   Repeat,
   Tags,
+  TrendingUp,
   UserRoundCheck,
   Users,
   X,
@@ -27,6 +27,7 @@ interface SidebarProps {
   mobileOpen: boolean;
   onCloseMobile: () => void;
   pendingRecurringCount?: number;
+  overBudgetCount?: number;
 }
 
 const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboard }> = [
@@ -34,7 +35,7 @@ const NAV_ITEMS: Array<{ id: AppView; label: string; icon: typeof LayoutDashboar
   { id: 'transactions', label: 'Transactions', icon: ListOrdered },
   { id: 'budgets', label: 'Budgets', icon: PieChart },
   { id: 'cards', label: 'Credit Cards', icon: CreditCard },
-  { id: 'rds', label: 'RDs', icon: PiggyBank },
+  { id: 'rds', label: 'Investments', icon: TrendingUp },
   { id: 'categories', label: 'Categories', icon: Tags },
   { id: 'recurring', label: 'Recurring', icon: Repeat },
   { id: 'groups', label: 'Groups', icon: Users },
@@ -52,6 +53,7 @@ export function Sidebar({
   mobileOpen,
   onCloseMobile,
   pendingRecurringCount = 0,
+  overBudgetCount = 0,
 }: SidebarProps) {
   const handleNav = (view: AppView) => {
     onSelectView(view);
@@ -106,6 +108,14 @@ export function Sidebar({
               {item.id === 'recurring' && pendingRecurringCount > 0 && (
                 <span className="min-w-[20px] h-5 px-1.5 inline-flex items-center justify-center text-[11px] font-mono font-semibold text-white bg-[#0D6E5C] rounded-full leading-none">
                   {pendingRecurringCount > 99 ? '99+' : pendingRecurringCount}
+                </span>
+              )}
+              {item.id === 'budgets' && overBudgetCount > 0 && (
+                <span
+                  aria-label={`${overBudgetCount} ${overBudgetCount === 1 ? 'budget' : 'budgets'} exceeded`}
+                  className="min-w-[20px] h-5 px-1.5 inline-flex items-center justify-center text-[11px] font-mono font-semibold text-white bg-rose-600 rounded-full leading-none"
+                >
+                  {overBudgetCount > 99 ? '99+' : overBudgetCount}
                 </span>
               )}
             </button>

@@ -8,6 +8,7 @@ import {
   createCreditCardPayment,
   createCustomCategory,
   createFriend,
+  createJointAccountCategory,
   createJointAccountEntry,
   createJointAccountWithMembers,
   createQuickPreset,
@@ -22,6 +23,7 @@ import {
   deleteCustomCategory,
   deleteFriend,
   deleteGroup,
+  deleteJointAccountCategory,
   deleteJointAccountEntry,
   deleteQuickPreset,
   deleteRecurringDeposit,
@@ -29,6 +31,7 @@ import {
   deleteSharedExpense,
   getBuiltInTombstoneId,
   hideBuiltInCategory,
+  hideBuiltInJointCategory,
   linkJointAccountMemberEmail,
   deleteTransaction,
   deleteTransactionsBatch,
@@ -40,18 +43,23 @@ import {
   removeJointAccountMember,
   removeSharedGroupMember,
   renameBuiltInCategory,
+  renameBuiltInJointCategory,
   renameCustomCategory,
+  renameJointAccountCategory,
   restoreBuiltInCategories,
+  restoreBuiltInJointCategories,
   saveUserSettings,
   skipRecurringOccurrence,
   toggleRecurringRule,
   updateCreditCard,
+  updateGroup,
   updateJointAccount,
   updateJointAccountEntry,
   updateQuickPreset,
   updateRecurringDeposit,
   updateRecurringRule,
   updateSharedExpense,
+  updateSharedGroup,
   updateTransaction,
   upsertBudget,
   type CreditCardPaymentInput,
@@ -62,12 +70,13 @@ import {
   type TransactionInput,
 } from '../lib/firestoreService';
 import type { StatementImportEntry } from '../data/iciciStatementDec2026';
-import { formatCurrency } from '../lib/accounting';
+import { computeBudgetStatuses, formatCurrency } from '../lib/accounting';
 import {
   advanceRecurringDate,
   JOINT_POOL_MEMBER_ID,
   JOINT_POOL_MEMBER_NAME,
   recurringFrequencyLabel,
+  splitCategoryPath,
   todayIsoDate,
 } from '../lib/validation';
 import { getUserErrorMessage } from '../lib/errors';
@@ -112,12 +121,18 @@ export interface UseLedgerActionsOptions {
   pendingRecurringRules: RecurringRuleRecord[];
   jointAccounts: JointAccountRecord[];
   jointEntriesByAccount: Record<string, JointAccountEntryRecord[]>;
+  jointCategoriesByAccount: Record<string, CustomCategoryRecord[]>;
   editingTx: TransactionRecord | null;
   removeCollaborativeGroup: (groupId: string, memberIds: string[]) => Promise<void>;
-  removeJointAccount: (accountId: string, memberIds: string[], entryIds: string[]) => Promise<void>;
+  removeJointAccount: (
+    accountId: string,
+    memberIds: string[],
+    entryIds: string[],
+    categoryIds?: string[]
+  ) => Promise<void>;
   showToast: (
     msg: string,
-    tone?: 'default' | 'error',
+    tone?: 'default' | 'warning' | 'error',
     onUndo?: () => Promise<void>
   ) => void;
 }
@@ -138,6 +153,7 @@ export function useLedgerActions({
   pendingRecurringRules,
   jointAccounts,
   jointEntriesByAccount,
+  jointCategoriesByAccount,
   editingTx,
   removeCollaborativeGroup,
   removeJointAccount,
@@ -177,46 +193,119 @@ export function useLedgerActions({
       return;
     }
 
-    if (editId) {
-      if (editingTx?.isCollaborative && editingTx.groupId) {
-        await deleteSharedExpense(editingTx.groupId, editId);
+      const txMonth = input.date.slice(0, 7);
+      const notifyBudgetIfExceeded = (verb: string) => {
+        if (input.type === 'expense' && budgets.length > 0 && txMonth.length === 7) {
+          const parent = splitCategoryPath(input.category).parent.toLowerCase();
+          const exact = input.category.toLowerCase();
+          const relevantBudgets = budgets.filter((b) => {
+            const key = b.category.toLowerCase();
+            return key === exact || key === parent;
+          });
+          if (relevantBudgets.length > 0) {
+            const syntheticTx: TransactionRecord = {
+              id: editId || '__pending__',
+              ownerId: uid,
+              ...input,
+            };
+            const nextList = editId
+              ? personalTransactions.map((t) => (t.id === editId ? syntheticTx : t))
+              : [...personalTransactions, syntheticTx];
+            const over = computeBudgetStatuses(relevantBudgets, nextList, txMonth).find(
+              (s) => s.state === 'over_budget'
+            );
+            if (over) {
+              showToast(
+                `${verb} — ${over.budget.category} is over budget by ${formatCurrency(Math.abs(over.remaining), settings.currency)} (${Math.round(over.percentUsed)}%)`,
+                'warning'
+              );
+              return true;
+            }
+          }
+        }
+        return false;
+      };
+
+      if (editId) {
+        if (editingTx?.isCollaborative && editingTx.groupId) {
+          await deleteSharedExpense(editingTx.groupId, editId);
+          await createTransaction(uid, input);
+        } else {
+          await updateTransaction(uid, editId, input);
+        }
+        if (!notifyBudgetIfExceeded('Transaction updated')) {
+          showToast('Transaction updated');
+        }
+      } else {
+        await createTransaction(uid, input);
+        if (
+          recurring &&
+          (input.type === 'expense' || input.type === 'income') &&
+          !input.isShared &&
+          input.category !== 'Settlement'
+        ) {
+          const billingDay = Math.min(31, Math.max(1, Number(input.date.slice(8, 10)) || 1));
+          const nextDue = advanceRecurringDate(input.date, recurring.frequency, billingDay);
+          await createRecurringRule(uid, {
+            type: input.type,
+            title: input.title,
+            amount: input.amount,
+            category: input.category as ExpenseCategory | IncomeCategory,
+            frequency: recurring.frequency,
+            billingDay,
+            startDate: input.date,
+            nextDueDate: nextDue,
+            lastPostedDate: input.date,
+            enabled: true,
+            targetType: 'personal',
+            targetAccountId: '',
+            targetAccountName: '',
+            notes: input.notes,
+          });
+          showToast(
+            `Saved & set to repeat ${recurringFrequencyLabel(recurring.frequency).toLowerCase()}`
+          );
+          return;
+        }
+        if (!notifyBudgetIfExceeded('Transaction saved')) {
+          showToast(input.type === 'settlement' ? 'Settlement recorded' : 'Transaction saved');
+        }
+      }
+  };
+
+  const handleSaveGroupExpense = async (
+    input: TransactionInput,
+    targetTx?: TransactionRecord | null
+  ) => {
+    if (!uid || !user) return;
+    const targetGroup = input.groupId ? groups.find((g) => g.id === input.groupId) : undefined;
+    const isCollab = Boolean(targetGroup?.isCollaborative);
+
+    if (isCollab) {
+      if (targetTx?.isCollaborative) {
+        await updateSharedExpense(user, input.groupId, targetTx.id, input);
+        showToast('Group expense updated');
+      } else {
+        if (targetTx && !targetTx.isCollaborative) {
+          await deleteTransaction(uid, targetTx.id);
+        }
+        await createSharedExpense(user, input);
+        showToast('Group expense added');
+      }
+      return;
+    }
+
+    if (targetTx) {
+      if (targetTx.isCollaborative && targetTx.groupId) {
+        await deleteSharedExpense(targetTx.groupId, targetTx.id);
         await createTransaction(uid, input);
       } else {
-        await updateTransaction(uid, editId, input);
+        await updateTransaction(uid, targetTx.id, input);
       }
-      showToast('Transaction updated');
+      showToast('Group expense updated');
     } else {
       await createTransaction(uid, input);
-      if (
-        recurring &&
-        (input.type === 'expense' || input.type === 'income') &&
-        !input.isShared &&
-        input.category !== 'Settlement'
-      ) {
-        const billingDay = Math.min(31, Math.max(1, Number(input.date.slice(8, 10)) || 1));
-        const nextDue = advanceRecurringDate(input.date, recurring.frequency, billingDay);
-        await createRecurringRule(uid, {
-          type: input.type,
-          title: input.title,
-          amount: input.amount,
-          category: input.category as ExpenseCategory | IncomeCategory,
-          frequency: recurring.frequency,
-          billingDay,
-          startDate: input.date,
-          nextDueDate: nextDue,
-          lastPostedDate: input.date,
-          enabled: true,
-          targetType: 'personal',
-          targetAccountId: '',
-          targetAccountName: '',
-          notes: input.notes,
-        });
-        showToast(
-          `Saved & set to repeat ${recurringFrequencyLabel(recurring.frequency).toLowerCase()}`
-        );
-        return;
-      }
-      showToast(input.type === 'settlement' ? 'Settlement recorded' : 'Transaction saved');
+      showToast('Group expense added');
     }
   };
 
@@ -377,6 +466,44 @@ export function useLedgerActions({
     }
   };
 
+  const handleUpdateGroup = async (
+    group: GroupRecord,
+    input: {
+      name?: string;
+      category?: GroupCategory;
+      description?: string;
+      defaultSplit?: 'equal' | 'exact' | 'percentage';
+      simplifyDebts?: boolean;
+    }
+  ) => {
+    if (!uid) return;
+    try {
+      if (group.isCollaborative) {
+        await updateSharedGroup(group.id, input);
+      } else {
+        await updateGroup(uid, group.id, input);
+      }
+      showToast('Group settings updated');
+    } catch (err) {
+      reportToastError(err, 'Could not update group settings.');
+      throw err;
+    }
+  };
+
+  const handleLeaveGroup = async (group: GroupRecord, myMember: GroupMemberRecord) => {
+    if (!uid) return;
+    try {
+      const creatorEmail = (group.memberEmails && group.memberEmails[0]) || '';
+      if (group.isCollaborative) {
+        await removeSharedGroupMember(group.id, myMember, creatorEmail);
+        showToast(`You left "${group.name}"`);
+      }
+    } catch (err) {
+      reportToastError(err, 'Could not leave group.');
+      throw err;
+    }
+  };
+
   const handleDeleteGroup = async (group: GroupRecord, memberIds: string[]) => {
     if (!uid) return;
     try {
@@ -498,10 +625,11 @@ export function useLedgerActions({
   const handleDeleteJointAccount = async (
     account: JointAccountRecord,
     memberIds: string[],
-    entryIds: string[]
+    entryIds: string[],
+    categoryIds: string[] = []
   ) => {
     try {
-      await removeJointAccount(account.id, memberIds, entryIds);
+      await removeJointAccount(account.id, memberIds, entryIds, categoryIds);
       showToast(`Joint account "${account.name}" deleted`);
     } catch (err) {
       reportToastError(err, 'Could not delete joint account.');
@@ -672,6 +800,91 @@ export function useLedgerActions({
       await deleteCustomCategory(uid, category.id, childCategoryIds);
     }
     showToast(`Removed "${category.name}" category`);
+  };
+
+  const handleAddJointCategory = async (
+    accountId: string,
+    name: string,
+    kind: CustomCategoryKind
+  ) => {
+    if (!uid) throw new Error('Sign in required.');
+    const accountCategories = jointCategoriesByAccount[accountId] || [];
+    const cleanLower = name.trim().toLowerCase();
+    const hiddenTombstone = accountCategories.find(
+      (c) => c.hidden && c.kind === kind && c.name.trim().toLowerCase() === cleanLower
+    );
+    if (hiddenTombstone) {
+      await restoreBuiltInJointCategories(accountId, [hiddenTombstone]);
+      showToast(`Restored "${hiddenTombstone.name}" for this joint account`);
+      return { id: hiddenTombstone.id, ownerId: accountId, name: hiddenTombstone.name, kind };
+    }
+    const created = await createJointAccountCategory(accountId, name, kind);
+    showToast(`Added shared category "${created.name}"`);
+    return created;
+  };
+
+  const handleRenameJointCategory = async (
+    accountId: string,
+    category: CustomCategoryRecord,
+    newName: string
+  ) => {
+    if (!uid) throw new Error('Sign in required.');
+    const accountCategories = jointCategoriesByAccount[accountId] || [];
+    const accountEntries = jointEntriesByAccount[accountId] || [];
+    const updated = isVirtualBuiltInRecord(category)
+      ? await renameBuiltInJointCategory(
+          accountId,
+          category.name,
+          category.kind,
+          newName,
+          accountEntries,
+          accountCategories
+        )
+      : await renameJointAccountCategory(
+          accountId,
+          category,
+          newName,
+          accountEntries,
+          accountCategories
+        );
+    showToast(`Renamed shared category to "${updated}"`);
+    return updated;
+  };
+
+  const handleDeleteJointCategory = async (
+    accountId: string,
+    category: CustomCategoryRecord,
+    childCategoryIds: string[] = []
+  ) => {
+    if (!uid) throw new Error('Sign in required.');
+    const accountCategories = jointCategoriesByAccount[accountId] || [];
+    const resolvedChildIds =
+      childCategoryIds.length > 0
+        ? childCategoryIds
+        : !category.name.includes(':')
+          ? accountCategories
+              .filter(
+                (c) =>
+                  !c.hidden &&
+                  c.kind === category.kind &&
+                  c.name.toLowerCase().startsWith(`${category.name.trim().toLowerCase()}:`)
+              )
+              .map((c) => c.id)
+          : [];
+    if (isVirtualBuiltInRecord(category)) {
+      const tombstoneId = getBuiltInTombstoneId(category.kind, category.name);
+      const existingTombstone = accountCategories.find((c) => c.id === tombstoneId);
+      await hideBuiltInJointCategory(
+        accountId,
+        category.name,
+        category.kind,
+        existingTombstone,
+        resolvedChildIds
+      );
+    } else {
+      await deleteJointAccountCategory(accountId, category.id, resolvedChildIds);
+    }
+    showToast(`Removed shared category "${category.name}"`);
   };
 
   const handleRestoreBuiltInCategories = async (kind: CustomCategoryKind) => {
@@ -1013,30 +1226,47 @@ export function useLedgerActions({
 
   const handleSaveRecurringDeposit = async (
     input: RecurringDepositInput,
-    editId?: string
+    editId?: string,
+    options?: { silent?: boolean }
   ): Promise<void> => {
     if (!uid) throw new Error('Please sign in first.');
+    const label =
+      input.depositType === 'fd'
+        ? 'FD'
+        : input.depositType === 'sip'
+          ? 'SIP'
+          : input.depositType === 'stock'
+            ? 'share holding'
+            : 'RD';
     try {
       if (editId) {
         await updateRecurringDeposit(uid, editId, input);
-        showToast(`Updated RD "${input.name}"`);
+        if (!options?.silent) showToast(`Updated ${label} "${input.name}"`);
       } else {
         await createRecurringDeposit(uid, input);
-        showToast(`Saved RD "${input.name}"`);
+        if (!options?.silent) showToast(`Saved ${label} "${input.name}"`);
       }
     } catch (err) {
-      reportToastError(err, 'Could not save RD.');
+      if (!options?.silent) reportToastError(err, `Could not save ${label}.`);
       throw err;
     }
   };
 
   const handleDeleteRecurringDeposit = async (rd: RecurringDepositRecord): Promise<void> => {
     if (!uid) return;
+    const label =
+      rd.depositType === 'fd'
+        ? 'FD'
+        : rd.depositType === 'sip'
+          ? 'SIP'
+          : rd.depositType === 'stock'
+            ? 'share holding'
+            : 'RD';
     try {
       await deleteRecurringDeposit(uid, rd.id);
-      showToast(`Removed RD "${rd.name}"`);
+      showToast(`Removed ${label} "${rd.name}"`);
     } catch (err) {
-      reportToastError(err, 'Could not remove RD.');
+      reportToastError(err, `Could not remove ${label}.`);
       throw err;
     }
   };
@@ -1047,6 +1277,7 @@ export function useLedgerActions({
     busyPresetId,
     loadingSample,
     handleSaveTransaction,
+    handleSaveGroupExpense,
     handleDeleteTx,
     handleDeleteManyTransactions,
     handleRemoveStatementEntries,
@@ -1055,6 +1286,8 @@ export function useLedgerActions({
     handleSaveBudget,
     handleDeleteBudget,
     handleCreateGroup,
+    handleUpdateGroup,
+    handleLeaveGroup,
     handleDeleteGroup,
     handleAddMember,
     handleRemoveMember,
@@ -1072,6 +1305,9 @@ export function useLedgerActions({
     handleAddCategory,
     handleRenameCategory,
     handleDeleteCategory,
+    handleAddJointCategory,
+    handleRenameJointCategory,
+    handleDeleteJointCategory,
     handleRestoreBuiltInCategories,
     handleCreateRecurringRule,
     handleUpdateRecurringRule,

@@ -45,7 +45,8 @@ service cloud.firestore {
     }
 
     function isCreatorOrEmailMember(docData) {
-      return docData.createdByUid == request.auth.uid || isEmailInList(docData.memberEmails);
+      return ('createdByUid' in docData && docData.createdByUid == request.auth.uid)
+        || ('memberEmails' in docData && isEmailInList(docData.memberEmails));
     }
 
     function hasExactKeys(data, fields) {
@@ -283,7 +284,7 @@ service cloud.firestore {
         && isBoundedStr(data.title, 1, 120)
         && isPosNum(data.amount, 10000000)
         && isValidCategoryName(data.category) && data.category != 'Settlement'
-        && data.frequency is string && data.frequency in ['daily', 'monthly', 'quarterly', 'half_yearly', 'yearly']
+        && data.frequency is string && data.frequency in ['daily', 'weekly', 'monthly', 'quarterly', 'half_yearly', 'yearly']
         && isBoundedNum(data.billingDay, 1, 31)
         && isDateStr(data.startDate)
         && isDateStr(data.nextDueDate)
@@ -314,11 +315,17 @@ service cloud.firestore {
     }
 
     function isValidRecurringDeposit(data, userId) {
-      return hasExactKeys(data, [
+      return data.keys().hasAll([
           'ownerId', 'name', 'category', 'monthlyAmount', 'interestRate',
           'compounding', 'startDate', 'endDate', 'notes', 'createdAt', 'updatedAt'
         ])
+        && data.keys().hasOnly([
+          'ownerId', 'depositType', 'name', 'category', 'monthlyAmount', 'interestRate',
+          'compounding', 'startDate', 'endDate', 'currentValue', 'marketSymbol', 'units',
+          'lastMarketPrice', 'lastPriceUpdatedAt', 'priceCurrency', 'notes', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.ownerId) && data.ownerId == userId
+        && (!('depositType' in data) || (data.depositType is string && data.depositType in ['rd', 'fd', 'sip', 'stock']))
         && isBoundedStr(data.name, 1, 80) && data.name.matches('^[^<>]+$')
         && isOptStr(data.category, 64) && (data.category == '' || data.category.matches('^[^<>]+$'))
         && isPosNum(data.monthlyAmount, 10000000)
@@ -327,6 +334,12 @@ service cloud.firestore {
         && isDateStr(data.startDate)
         && isDateStr(data.endDate)
         && data.endDate >= data.startDate
+        && (!('currentValue' in data) || isBoundedNum(data.currentValue, 0, 10000000))
+        && (!('marketSymbol' in data) || (data.marketSymbol is string && data.marketSymbol.size() >= 1 && data.marketSymbol.size() <= 32 && data.marketSymbol.matches('^[a-zA-Z0-9._^\\-]+$')))
+        && (!('units' in data) || isBoundedNum(data.units, 0, 10000000))
+        && (!('lastMarketPrice' in data) || isBoundedNum(data.lastMarketPrice, 0, 10000000))
+        && (!('lastPriceUpdatedAt' in data) || (data.lastPriceUpdatedAt is string && data.lastPriceUpdatedAt.size() >= 1 && data.lastPriceUpdatedAt.size() <= 40 && data.lastPriceUpdatedAt.matches('^[0-9A-Za-zT:._\\-+ ]+$')))
+        && (!('priceCurrency' in data) || (data.priceCurrency is string && data.priceCurrency.size() >= 3 && data.priceCurrency.size() <= 8 && data.priceCurrency.matches('^[A-Z]{3,8}$')))
         && isOptStr(data.notes, 500)
         && hasTimestamps(data);
     }
@@ -416,6 +429,16 @@ service cloud.firestore {
         && isBoundedStr(data.name, 1, 80)
         && isOptStr(data.email, 160)
         && isOptId(data.uid)
+        && hasTimestamps(data);
+    }
+
+    function isValidJointAccountCategory(data, accountId) {
+      return data.keys().hasAll(['accountId', 'name', 'kind', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['accountId', 'name', 'kind', 'hidden', 'createdAt', 'updatedAt'])
+        && isValidId(data.accountId) && data.accountId == accountId
+        && isValidCategoryName(data.name)
+        && data.kind is string && data.kind in ['expense', 'income']
+        && (!('hidden' in data) || data.hidden is bool)
         && hasTimestamps(data);
     }
 
@@ -616,8 +639,9 @@ service cloud.firestore {
           && isValidRecurringDeposit(incoming(), userId)
           && incoming().ownerId == existing().ownerId
           && isUpdateStamped([
-            'name', 'category', 'monthlyAmount', 'interestRate',
-            'compounding', 'startDate', 'endDate', 'notes', 'updatedAt'
+            'depositType', 'name', 'category', 'monthlyAmount', 'interestRate',
+            'compounding', 'startDate', 'endDate', 'currentValue', 'marketSymbol', 'units',
+            'lastMarketPrice', 'lastPriceUpdatedAt', 'priceCurrency', 'notes', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(rdId) && isVerifiedOwner(userId);
       }
@@ -726,6 +750,20 @@ service cloud.firestore {
           ])
           && isJointAccountMemberById(accountId);
         allow delete: if isValidId(accountId) && isValidId(entryId) && isJointAccountMemberById(accountId);
+      }
+
+      match /categories/{categoryId} {
+        allow get: if isValidId(accountId) && isValidId(categoryId) && isJointAccountMemberById(accountId);
+        allow list: if isJointAccountMemberById(accountId);
+        allow create: if isValidId(accountId) && isValidId(categoryId)
+          && isValidJointAccountCategory(incoming(), accountId)
+          && isCreateStamped() && isJointAccountMemberById(accountId);
+        allow update: if isValidId(accountId) && isValidId(categoryId)
+          && isValidJointAccountCategory(incoming(), accountId)
+          && incoming().accountId == existing().accountId
+          && isUpdateStamped(['name', 'kind', 'hidden', 'updatedAt'])
+          && isJointAccountMemberById(accountId);
+        allow delete: if isValidId(accountId) && isValidId(categoryId) && isJointAccountMemberById(accountId);
       }
     }
   }

@@ -220,7 +220,11 @@ export function computeBudgetStatuses(
       const percentUsed =
         budget.monthlyLimit > 0 ? roundMoney((spent / budget.monthlyLimit) * 100) : 0;
       const state: BudgetStatus['state'] =
-        percentUsed > 100 ? 'over_budget' : percentUsed >= 80 ? 'near_limit' : 'on_track';
+        budget.monthlyLimit > 0 && spent > budget.monthlyLimit
+          ? 'over_budget'
+          : percentUsed >= 80
+            ? 'near_limit'
+            : 'on_track';
       return { budget, spent, remaining, percentUsed, state };
     })
     .sort((a, b) => b.percentUsed - a.percentUsed);
@@ -236,6 +240,7 @@ export function computeGroupSummary(
   myNetBalance: number;
   memberBalances: GroupMemberBalance[];
   simplifiedTransfers: SimplifiedTransfer[];
+  isSimplified: boolean;
   groupTransactions: TransactionRecord[];
 } {
   const groupTransactions = transactions.filter((tx) => tx.groupId === group.id);
@@ -335,7 +340,10 @@ export function computeGroupSummary(
     return Math.abs(b.netBalance) - Math.abs(a.netBalance);
   });
 
-  const simplifiedTransfers = computeSimplifiedTransfers(memberBalances);
+  const isSimplified = group.simplifyDebts !== false;
+  const simplifiedTransfers = isSimplified
+    ? computeSimplifiedTransfers(memberBalances)
+    : computeDirectTransfers(groupTransactions, balanceMap);
   const myNetBalance = balanceMap.get('self')?.netBalance ?? 0;
 
   return {
@@ -344,8 +352,130 @@ export function computeGroupSummary(
     myNetBalance: roundMoney(myNetBalance),
     memberBalances,
     simplifiedTransfers,
+    isSimplified,
     groupTransactions,
   };
+}
+
+/**
+ * Computes direct pairwise debts between members from individual expenses and
+ * settlements (without multi-person debt simplification).
+ * Positive pair amount means `a` owes `b`.
+ */
+export function computeDirectTransfers(
+  groupTransactions: TransactionRecord[],
+  balanceMap: Map<string, GroupMemberBalance>
+): SimplifiedTransfer[] {
+  // Ordered key `low||high`: positive value means `low` owes `high`
+  const pairwise = new Map<string, number>();
+
+  const addDebt = (debtorId: string, creditorId: string, amount: number) => {
+    if (!debtorId || !creditorId || debtorId === creditorId || amount <= EPS) return;
+    const [a, b, sign] =
+      debtorId < creditorId ? [debtorId, creditorId, 1] : [creditorId, debtorId, -1];
+    const key = `${a}||${b}`;
+    pairwise.set(key, roundMoney((pairwise.get(key) ?? 0) + sign * amount));
+  };
+
+  for (const tx of groupTransactions) {
+    if (tx.type === 'expense') {
+      const payerKey = tx.paidByMemberId;
+      for (const s of tx.splits) {
+        const splitKey = s.isSelf ? 'self' : s.memberId;
+        if (splitKey !== payerKey && s.amount > EPS) {
+          addDebt(splitKey, payerKey, s.amount);
+        }
+      }
+    } else if (tx.type === 'settlement' && tx.settlementCounterpartyId) {
+      if (tx.settlementDirection === 'received_from_them') {
+        // Other paid self -> reduces other owing self (equiv: self owes other)
+        addDebt('self', tx.settlementCounterpartyId, tx.amount);
+      } else if (tx.settlementDirection === 'paid_to_them') {
+        // Self paid other -> reduces self owing other (equiv: other owes self)
+        addDebt(tx.settlementCounterpartyId, 'self', tx.amount);
+      } else if (tx.isCollaborative) {
+        // Payer paid recipient -> reduces payer owing recipient (equiv: recipient owes payer)
+        addDebt(tx.settlementCounterpartyId, tx.paidByMemberId, tx.amount);
+      }
+    }
+  }
+
+  const transfers: SimplifiedTransfer[] = [];
+  for (const [key, val] of pairwise.entries()) {
+    if (Math.abs(val) <= EPS) continue;
+    const [a, b] = key.split('||');
+    const fromId = val > 0 ? a : b;
+    const toId = val > 0 ? b : a;
+    const fromMember = balanceMap.get(fromId);
+    const toMember = balanceMap.get(toId);
+    transfers.push({
+      fromId,
+      fromName: fromMember?.name || 'Member',
+      fromIsSelf: fromMember?.isSelf ?? fromId === 'self',
+      toId,
+      toName: toMember?.name || 'Member',
+      toIsSelf: toMember?.isSelf ?? toId === 'self',
+      amount: roundMoney(Math.abs(val)),
+    });
+  }
+
+  return transfers.sort((x, y) => y.amount - x.amount);
+}
+
+export type ExpenseUserImpact = {
+  label: 'you lent' | 'you borrowed' | 'you paid' | 'you received' | 'not involved' | 'settlement';
+  amount: number;
+  tone: 'positive' | 'negative' | 'neutral';
+};
+
+/**
+ * Computes the Splitwise-style per-row readout from the signed-in user's perspective.
+ */
+export function computeExpenseUserImpact(tx: TransactionRecord): ExpenseUserImpact {
+  if (tx.type === 'settlement') {
+    if (tx.settlementDirection === 'paid_to_them') {
+      return { label: 'you paid', amount: roundMoney(tx.amount), tone: 'positive' };
+    }
+    if (tx.settlementDirection === 'received_from_them') {
+      return { label: 'you received', amount: roundMoney(tx.amount), tone: 'neutral' };
+    }
+    return { label: 'settlement', amount: roundMoney(tx.amount), tone: 'neutral' };
+  }
+
+  const paidBySelf = tx.paidByMemberId === 'self';
+  const net = roundMoney((paidBySelf ? tx.amount : 0) - tx.personalShare);
+  if (net > EPS) {
+    return { label: 'you lent', amount: net, tone: 'positive' };
+  }
+  if (net < -EPS) {
+    return { label: 'you borrowed', amount: roundMoney(Math.abs(net)), tone: 'negative' };
+  }
+  if (paidBySelf) {
+    return { label: 'you paid', amount: 0, tone: 'neutral' };
+  }
+  return { label: 'not involved', amount: 0, tone: 'neutral' };
+}
+
+export function formatMonthHeading(isoDate: string): string {
+  const parts = isoDate.slice(0, 7).split('-');
+  if (parts.length !== 2) return isoDate;
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return isoDate;
+  const d = new Date(year, month - 1, 1);
+  return new Intl.DateTimeFormat('en-US', { month: 'long', year: 'numeric' }).format(d);
+}
+
+export function formatShortDateParts(isoDate: string): { month: string; day: string } {
+  const parts = isoDate.slice(0, 10).split('-');
+  if (parts.length !== 3) return { month: '', day: isoDate };
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  const day = parts[2];
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return { month: '', day };
+  const d = new Date(year, month - 1, Number(day) || 1);
+  const shortMonth = new Intl.DateTimeFormat('en-US', { month: 'short' }).format(d);
+  return { month: shortMonth, day: day.padStart(2, '0') };
 }
 
 /**

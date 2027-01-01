@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { ArrowUpRight, Plus } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Plus } from 'lucide-react';
 import type {
   AppView,
   BudgetRecord,
@@ -462,38 +462,76 @@ export function OverviewView({
               No monthly budgets configured yet. Add caps to track personal share spend.
             </p>
           ) : (
-            <div className="space-y-4">
-              {budgetStatuses.map(({ budget, spent, percentUsed, state }) => (
-                <div key={budget.id}>
-                  <div className="flex items-baseline justify-between text-sm mb-1.5">
-                    <div>
-                      <span className="font-medium text-slate-900">{budget.category}</span>
-                      <span className="text-xs text-slate-500 ml-2">
-                        {state === 'over_budget'
-                          ? 'Over budget'
-                          : state === 'near_limit'
-                            ? 'Near limit'
-                            : 'On track'}
+            <div className="space-y-3">
+              {budgetStatuses.map(({ budget, spent, remaining, percentUsed, state }) => {
+                const isOver = state === 'over_budget';
+                const isNear = state === 'near_limit';
+                return (
+                  <div
+                    key={budget.id}
+                    className={`rounded-lg px-3 py-2.5 border ${
+                      isOver
+                        ? 'bg-rose-50/70 border-rose-200/85'
+                        : isNear
+                          ? 'bg-amber-50/45 border-amber-200/70'
+                          : 'bg-transparent border-transparent px-0 py-1'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-baseline justify-between gap-2 text-sm mb-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {isOver && (
+                          <AlertTriangle
+                            className="w-3.5 h-3.5 text-rose-600 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className="font-medium text-slate-900 truncate">
+                          {budget.category}
+                        </span>
+                        <span
+                          className={`text-xs font-medium whitespace-nowrap ${
+                            isOver
+                              ? 'text-rose-700'
+                              : isNear
+                                ? 'text-amber-700'
+                                : 'text-slate-500'
+                          }`}
+                        >
+                          {isOver
+                            ? `Over by ${formatCurrency(Math.abs(remaining), currency)}`
+                            : isNear
+                              ? `Near limit (${Math.round(percentUsed)}%)`
+                              : 'On track'}
+                        </span>
+                      </div>
+                      <span
+                        className={`font-mono text-xs font-tabular whitespace-nowrap ${
+                          isOver ? 'font-semibold text-rose-800' : 'text-slate-700'
+                        }`}
+                      >
+                        {formatCurrency(spent, currency)} /{' '}
+                        {formatCurrency(budget.monthlyLimit, currency)}
                       </span>
                     </div>
-                    <span className="font-mono text-xs font-tabular text-slate-700">
-                      {formatCurrency(spent, currency)} / {formatCurrency(budget.monthlyLimit, currency)}
-                    </span>
-                  </div>
-                  <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
                     <div
-                      className={`h-full rounded-full ${
-                        state === 'over_budget'
-                          ? 'bg-red-600'
-                          : state === 'near_limit'
-                            ? 'bg-amber-600'
-                            : 'bg-[#0D6E5C]'
+                      className={`h-2 w-full rounded-full overflow-hidden ${
+                        isOver ? 'bg-rose-100' : isNear ? 'bg-amber-100/80' : 'bg-slate-100'
                       }`}
-                      style={{ width: `${Math.min(100, percentUsed)}%` }}
-                    />
+                    >
+                      <div
+                        className={`h-full rounded-full ${
+                          isOver
+                            ? 'bg-rose-600'
+                            : isNear
+                              ? 'bg-amber-500'
+                              : 'bg-[#0D6E5C]'
+                        }`}
+                        style={{ width: `${Math.min(100, percentUsed)}%` }}
+                      />
+                    </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </section>

@@ -5,6 +5,8 @@ import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { QUERY_LIMITS } from '../lib/constants';
 import { deleteJointAccount, syncJointMemberUidIfNeeded } from '../lib/firestore/jointAccounts';
 import type {
+  CustomCategoryKind,
+  CustomCategoryRecord,
   JointAccountEntryRecord,
   JointAccountMemberRecord,
   JointAccountRecord,
@@ -22,6 +24,7 @@ export function useJointAccounts(
   const [confirmedJointAccountIds, setConfirmedJointAccountIds] = useState<string[]>([]);
   const [jointMembersByAccount, setJointMembersByAccount] = useState<Record<string, JointAccountMemberRecord[]>>({});
   const [jointEntriesByAccount, setJointEntriesByAccount] = useState<Record<string, JointAccountEntryRecord[]>>({});
+  const [jointCategoriesByAccount, setJointCategoriesByAccount] = useState<Record<string, CustomCategoryRecord[]>>({});
   const [truncated, setTruncated] = useState<Record<string, TruncationItem>>({});
   const syncedJointMemberIdsRef = useRef<Set<string>>(new Set());
   const deletingJointAccountIdsRef = useRef<Set<string>>(new Set());
@@ -46,6 +49,7 @@ export function useJointAccounts(
       setConfirmedJointAccountIds([]);
       setJointMembersByAccount({});
       setJointEntriesByAccount({});
+      setJointCategoriesByAccount({});
       setTruncated({});
       return;
     }
@@ -105,6 +109,7 @@ export function useJointAccounts(
     if (!authReady || !uid || !userEmailLower || !jointAccountIdsKey) {
       setJointMembersByAccount({});
       setJointEntriesByAccount({});
+      setJointCategoriesByAccount({});
       return;
     }
     const ids = jointAccountIdsKey.split(',').filter(Boolean);
@@ -183,17 +188,62 @@ export function useJointAccounts(
           }
         )
       );
+
+      const cPath = `jointAccounts/${accountId}/categories`;
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, cPath), limit(QUERY_LIMITS.jointAccountCategories)),
+          (snap) => {
+            const list: CustomCategoryRecord[] = snap.docs
+              .map((d) => {
+                const data = d.data();
+                const kind: CustomCategoryKind = data.kind === 'income' ? 'income' : 'expense';
+                return {
+                  id: d.id,
+                  ownerId: String(data.accountId || accountId),
+                  name: String(data.name || ''),
+                  kind,
+                  hidden: Boolean(data.hidden),
+                  createdAt: data.createdAt,
+                  updatedAt: data.updatedAt,
+                };
+              })
+              .filter((c) => Boolean(c.name))
+              .sort((a, b) => a.name.localeCompare(b.name));
+            setJointCategoriesByAccount((prev) => ({ ...prev, [accountId]: list }));
+            markTruncated(
+              `jointCategories:${accountId}`,
+              'Joint account categories',
+              QUERY_LIMITS.jointAccountCategories,
+              snap.size
+            );
+          },
+          (err) => {
+            if (deletingJointAccountIdsRef.current.has(accountId)) return;
+            try {
+              handleFirestoreError(err, OperationType.LIST, cPath);
+            } catch (wrapped) {
+              onError(wrapped);
+            }
+          }
+        )
+      );
     }
 
     return () => unsubs.forEach((u) => u());
   }, [authReady, uid, userEmailLower, jointAccountIdsKey, user, onError]);
 
   const removeJointAccount = useCallback(
-    async (accountId: string, memberIds: string[], entryIds: string[]) => {
+    async (
+      accountId: string,
+      memberIds: string[],
+      entryIds: string[],
+      categoryIds: string[] = []
+    ) => {
       deletingJointAccountIdsRef.current.add(accountId);
       setConfirmedJointAccountIds((prev) => prev.filter((id) => id !== accountId));
       try {
-        await deleteJointAccount(accountId, memberIds, entryIds);
+        await deleteJointAccount(accountId, memberIds, entryIds, categoryIds);
       } catch (err) {
         deletingJointAccountIdsRef.current.delete(accountId);
         setConfirmedJointAccountIds((prev) =>
@@ -212,6 +262,11 @@ export function useJointAccounts(
         delete next[accountId];
         return next;
       });
+      setJointCategoriesByAccount((prev) => {
+        const next = { ...prev };
+        delete next[accountId];
+        return next;
+      });
       window.setTimeout(() => {
         deletingJointAccountIdsRef.current.delete(accountId);
       }, 5000);
@@ -224,6 +279,7 @@ export function useJointAccounts(
     confirmedJointAccountIds,
     jointMembersByAccount,
     jointEntriesByAccount,
+    jointCategoriesByAccount,
     removeJointAccount,
     truncatedItems: Object.values(truncated),
   };

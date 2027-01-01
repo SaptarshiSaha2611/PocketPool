@@ -30,6 +30,7 @@ import {
   formatSignedCurrency,
 } from '../../lib/accounting';
 import { SpendingChartsPanel, type ChartEntry } from '../SpendingChartsPanel';
+import { getActiveCustomCategories, getVisibleBuiltInOptions } from '../categories/categoryTree';
 
 type EntryFilter = 'all' | JointAccountEntryType;
 
@@ -626,8 +627,8 @@ export function JointAccountDetail({
             >
               <option value="all">All categories</option>
               {mergeCategories(
-                ALL_JOINT_CATEGORIES,
-                customCategories.map((c) => c.name),
+                getVisibleBuiltInOptions(ALL_JOINT_CATEGORIES, customCategories),
+                getActiveCustomCategories(customCategories).map((c) => c.name),
                 entries.map((e) => e.category)
               ).map((c) => (
                 <option key={c} value={c}>

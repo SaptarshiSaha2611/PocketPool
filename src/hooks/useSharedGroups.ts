@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
+import { collection, doc, getDocFromServer, limit, onSnapshot, query, where } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import { QUERY_LIMITS } from '../lib/constants';
 import { deleteSharedGroup, syncMemberUidIfNeeded } from '../lib/firestore/sharedGroups';
 import type { GroupMemberRecord, GroupRecord, SharedExpenseRecord } from '../types';
 import type { TruncationItem } from './usePersonalData';
+
+function isPermissionDeniedError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    (err as { code?: unknown }).code === 'permission-denied'
+  );
+}
 
 export function useSharedGroups(
   authReady: boolean,
@@ -21,6 +30,7 @@ export function useSharedGroups(
   const [truncated, setTruncated] = useState<Record<string, TruncationItem>>({});
   const syncedMemberIdsRef = useRef<Set<string>>(new Set());
   const deletingGroupIdsRef = useRef<Set<string>>(new Set());
+  const checkingRevokedRef = useRef<Set<string>>(new Set());
 
   const markTruncated = (key: string, label: string, max: number, size: number) => {
     setTruncated((prev) => {
@@ -37,6 +47,7 @@ export function useSharedGroups(
   useEffect(() => {
     syncedMemberIdsRef.current.clear();
     deletingGroupIdsRef.current.clear();
+    checkingRevokedRef.current.clear();
     if (!authReady || !uid || !userEmailLower) {
       setSharedGroups([]);
       setConfirmedSharedGroupIds([]);
@@ -106,8 +117,76 @@ export function useSharedGroups(
       setSharedExpensesByGroup({});
       return;
     }
+    let cancelled = false;
     const ids = sharedGroupIdsKey.split(',').filter(Boolean);
     const unsubs: Array<() => void> = [];
+
+    const pruneGroup = (groupId: string) => {
+      setConfirmedSharedGroupIds((prev) => prev.filter((id) => id !== groupId));
+      setSharedGroups((prev) => prev.filter((g) => g.id !== groupId));
+      setSharedGroupMembers((prev) => {
+        if (!(groupId in prev)) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
+      setSharedExpensesByGroup((prev) => {
+        if (!(groupId in prev)) return prev;
+        const next = { ...prev };
+        delete next[groupId];
+        return next;
+      });
+    };
+
+    const handleSubcollectionError = (groupId: string, targetPath: string, err: unknown) => {
+      if (cancelled || deletingGroupIdsRef.current.has(groupId)) return;
+
+      if (isPermissionDeniedError(err)) {
+        if (checkingRevokedRef.current.has(groupId)) return;
+        checkingRevokedRef.current.add(groupId);
+        void (async () => {
+          try {
+            const parentSnap = await getDocFromServer(doc(db, 'sharedGroups', groupId));
+            if (cancelled || deletingGroupIdsRef.current.has(groupId)) return;
+            if (!parentSnap.exists()) {
+              pruneGroup(groupId);
+              return;
+            }
+            const data = parentSnap.data();
+            const memberEmails = Array.isArray(data.memberEmails)
+              ? data.memberEmails.map((e: unknown) => String(e || '').trim().toLowerCase())
+              : [];
+            const isStillMember =
+              data.createdByUid === uid || memberEmails.includes(userEmailLower);
+            if (!isStillMember) {
+              pruneGroup(groupId);
+              return;
+            }
+          } catch (checkErr) {
+            if (cancelled || deletingGroupIdsRef.current.has(groupId)) return;
+            if (isPermissionDeniedError(checkErr)) {
+              pruneGroup(groupId);
+              return;
+            }
+          } finally {
+            checkingRevokedRef.current.delete(groupId);
+          }
+          if (cancelled || deletingGroupIdsRef.current.has(groupId)) return;
+          try {
+            handleFirestoreError(err, OperationType.LIST, targetPath);
+          } catch (wrapped) {
+            onError(wrapped);
+          }
+        })();
+        return;
+      }
+
+      try {
+        handleFirestoreError(err, OperationType.LIST, targetPath);
+      } catch (wrapped) {
+        onError(wrapped);
+      }
+    };
 
     for (const groupId of ids) {
       const mPath = `sharedGroups/${groupId}/members`;
@@ -115,6 +194,7 @@ export function useSharedGroups(
         onSnapshot(
           query(collection(db, mPath), limit(QUERY_LIMITS.sharedGroupMembers)),
           (snap) => {
+            checkingRevokedRef.current.delete(groupId);
             const list: GroupMemberRecord[] = snap.docs.map((d) => {
               const data = d.data();
               const email = String(data.email || '').trim().toLowerCase();
@@ -143,14 +223,7 @@ export function useSharedGroups(
             });
             setSharedGroupMembers((prev) => ({ ...prev, [groupId]: list }));
           },
-          (err) => {
-            if (deletingGroupIdsRef.current.has(groupId)) return;
-            try {
-              handleFirestoreError(err, OperationType.LIST, mPath);
-            } catch (wrapped) {
-              onError(wrapped);
-            }
-          }
+          (err) => handleSubcollectionError(groupId, mPath, err)
         )
       );
 
@@ -159,6 +232,7 @@ export function useSharedGroups(
         onSnapshot(
           query(collection(db, ePath), limit(QUERY_LIMITS.sharedGroupExpenses)),
           (snap) => {
+            checkingRevokedRef.current.delete(groupId);
             setSharedExpensesByGroup((prev) => ({
               ...prev,
               [groupId]: snap.docs.map((d) => ({
@@ -173,19 +247,15 @@ export function useSharedGroups(
               snap.size
             );
           },
-          (err) => {
-            if (deletingGroupIdsRef.current.has(groupId)) return;
-            try {
-              handleFirestoreError(err, OperationType.LIST, ePath);
-            } catch (wrapped) {
-              onError(wrapped);
-            }
-          }
+          (err) => handleSubcollectionError(groupId, ePath, err)
         )
       );
     }
 
-    return () => unsubs.forEach((u) => u());
+    return () => {
+      cancelled = true;
+      unsubs.forEach((u) => u());
+    };
   }, [authReady, uid, userEmailLower, sharedGroupIdsKey, user, onError]);
 
   const removeCollaborativeGroup = useCallback(

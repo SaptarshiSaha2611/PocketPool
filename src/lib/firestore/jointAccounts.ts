@@ -141,19 +141,30 @@ export async function updateJointAccount(
 export async function deleteJointAccount(
   accountId: string,
   memberIds: string[],
-  entryIds: string[]
+  entryIds: string[],
+  categoryIds: string[] = []
 ): Promise<void> {
   const path = `jointAccounts/${accountId}`;
   try {
-    const batch = writeBatch(db);
-    for (const mId of memberIds) {
-      batch.delete(doc(db, 'jointAccounts', accountId, 'members', mId));
+    const refs = [
+      ...memberIds.map((mId) => doc(db, 'jointAccounts', accountId, 'members', mId)),
+      ...entryIds.map((eId) => doc(db, 'jointAccounts', accountId, 'entries', eId)),
+      ...categoryIds.map((cId) => doc(db, 'jointAccounts', accountId, 'categories', cId)),
+    ];
+    for (let i = 0; i < refs.length; i += 450) {
+      const chunk = refs.slice(i, i + 450);
+      const batch = writeBatch(db);
+      for (const ref of chunk) {
+        batch.delete(ref);
+      }
+      if (i + 450 >= refs.length) {
+        batch.delete(doc(db, 'jointAccounts', accountId));
+      }
+      await batch.commit();
     }
-    for (const eId of entryIds) {
-      batch.delete(doc(db, 'jointAccounts', accountId, 'entries', eId));
+    if (refs.length === 0) {
+      await deleteDoc(doc(db, 'jointAccounts', accountId));
     }
-    batch.delete(doc(db, 'jointAccounts', accountId));
-    await batch.commit();
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
